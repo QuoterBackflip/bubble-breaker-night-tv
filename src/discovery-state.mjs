@@ -16,7 +16,7 @@ function firstList(...values) {
 }
 
 function normalizePageIds(value) {
-  return [...new Set(listValues(value).map(id => String(id).trim()).filter(id => /^\d{1,20}$/.test(id) || /^(?:ia|ccc|nasa):[\w .-]{1,120}$/.test(id) || /^pt:[a-z0-9.-]{1,253}:[0-9a-f-]{36}$/i.test(id)))].slice(-HISTORY_PAGE_LIMIT);
+  return [...new Set(listValues(value).map(id => String(id).trim()).filter(id => /^\d{1,20}$/.test(id) || /^(?:ia|prelinger|osm|fedflix|ccc|nasa):[\w .-]{1,120}$/.test(id) || /^pt:[a-z0-9.-]{1,253}:[0-9a-f-]{36}$/i.test(id)))].slice(-HISTORY_PAGE_LIMIT);
 }
 
 export function normalizeDiscoveryHistory(value) {
@@ -129,11 +129,13 @@ export function filterCurrentSearchResults(results, sessionId) {
   return results.filter(item => !item.searchSessionId || item.searchSessionId === sessionId);
 }
 
+const ALLOWED_DISCOVERY_SOURCES = ["commons", "commons-cc", "internet-archive", "opensource-movies", "fedflix", "prelinger", "blender-open-movies", "nasa", "ccc-media", "peertube"];
+
 export function buildChaosBatchPlan(topics, sources = ["commons", "internet-archive"]) {
   // Preserve the old call shape for stored clients. Keep each query to one
   // ordinary term: the public indexes do not share a reliable OR-query syntax.
   const options = arguments[2] || {};
-  const sourceList = [...new Set(sources.filter(source => ["commons", "internet-archive", "nasa", "ccc-media", "peertube"].includes(source)))];
+  const sourceList = [...new Set(sources.filter(source => ALLOWED_DISCOVERY_SOURCES.includes(source)))];
   const theme = String(options.theme || "").trim().slice(0, 80);
   const videoType = String(options.videoType || "all");
   const typeTerms = {
@@ -148,7 +150,7 @@ export function buildChaosBatchPlan(topics, sources = ["commons", "internet-arch
     other: ["video", "film", "recording"], unknown: ["video", "film", "recording"]
   }[videoType] || ["documentary", "film", "reportage", "lecture", "animation", "concert", "recording", "video"];
   const variants = [...new Set(typeTerms)];
-  const defaultBySource = { commons: "documentary", "internet-archive": "film", nasa: "video", "ccc-media": "lecture", peertube: "documentary" };
+  const defaultBySource = { commons: "documentary", "commons-cc": "documentary", "internet-archive": "film", "opensource-movies": "documentary", fedflix: "documentary", prelinger: "film", "blender-open-movies": "animation", nasa: "video", "ccc-media": "lecture", peertube: "documentary" };
   const tiers = [];
   if (theme) tiers.push({ tier: 0, label: "Themenfeld · enge Suche", queries: sourceList.map(source => ({ source, query: `${theme} ${videoType === "all" ? (defaultBySource[source] || variants[0]) : variants[0]}`.slice(0, 320) })) });
   const rotatedTerms = sourceList.map((source, index) => ({ source, query: variants[index % variants.length] }));
@@ -156,25 +158,30 @@ export function buildChaosBatchPlan(topics, sources = ["commons", "internet-arch
   if (variants.length > sourceList.length) tiers.push({ tier: 1, label: "Videoarten · Rotation", queries: sourceList.map((source, index) => ({ source, query: variants[(index + sourceList.length) % variants.length] })) });
   tiers.push({ tier: 2, label: "Quellenkategorien · gezielte Suche", queries: sourceList.flatMap(source => {
     const terms = source === "commons" ? ["documentary film", 'incategory:"Documentary films"']
-      : source === "internet-archive" ? ["collection:opensource_movies", "collection:feature_films"]
-        : source === "ccc-media" ? ["recording", "conference talk"]
-          : source === "peertube" ? ["documentary", "lecture"] : ["video"];
+      : source === "commons-cc" ? ["documentary", "nature"]
+        : source === "internet-archive" ? ["collection:opensource_movies", "collection:feature_films"]
+          : source === "opensource-movies" ? ["documentary", "animation"]
+            : source === "fedflix" ? ["documentary", "science"]
+              : source === "prelinger" ? ["documentary", "industry"]
+                : source === "blender-open-movies" ? ["Big Buck Bunny"]
+                  : source === "ccc-media" ? ["recording", "conference talk"]
+                    : source === "peertube" ? ["documentary", "lecture"] : ["video"];
     return terms.map(query => ({ source, query }));
   }) });
-  tiers.push({ tier: 3, label: "Weitere Ergebnisseiten", queries: sourceList.map(source => ({ source, query: source === "ccc-media" ? "recording" : source === "peertube" ? "documentary" : "video", page: 2 })) });
+  tiers.push({ tier: 3, label: "Weitere Ergebnisseiten", queries: sourceList.map(source => ({ source, query: source === "ccc-media" ? "recording" : ["peertube", "commons-cc", "opensource-movies", "fedflix"].includes(source) ? "documentary" : "video", page: 2 })) });
   return tiers.flatMap(entry => entry.queries.map(({ source, query, page = 1 }) => ({ topic: theme || "Überrasch mich", query, source, page, tier: entry.tier, tierLabel: entry.label, videoType })));
 }
 
 export function normalizeChaosSession(value) {
   if (!value || typeof value !== "object" || !Array.isArray(value.plan) || !Number.isInteger(value.index)) return null;
   const plan = value.plan.filter(item => item && typeof item.topic === "string" && item.topic.trim() &&
-    ["commons", "internet-archive", "nasa", "ccc-media", "peertube"].includes(item.source)).map(item => ({ topic: item.topic.trim().slice(0, 100), query: typeof item.query === "string" ? item.query.slice(0, 320) : item.topic.trim().slice(0, 100), source: item.source, page: Math.max(1, Math.min(20, Math.floor(Number(item.page) || 1))), tier: Math.max(0, Math.min(3, Math.floor(Number(item.tier) || 0))), tierLabel: typeof item.tierLabel === "string" ? item.tierLabel.slice(0, 80) : "Themenfeld", videoType: typeof item.videoType === "string" ? item.videoType : "all" }));
+    ALLOWED_DISCOVERY_SOURCES.includes(item.source)).map(item => ({ topic: item.topic.trim().slice(0, 100), query: typeof item.query === "string" ? item.query.slice(0, 320) : item.topic.trim().slice(0, 100), source: item.source, page: Math.max(1, Math.min(20, Math.floor(Number(item.page) || 1))), tier: Math.max(0, Math.min(3, Math.floor(Number(item.tier) || 0))), tierLabel: typeof item.tierLabel === "string" ? item.tierLabel.slice(0, 80) : "Themenfeld", videoType: typeof item.videoType === "string" ? item.videoType : "all" }));
   const pageIds = normalizePageIds(value.pageIds);
   const qualifiedIds = normalizePageIds(value.qualifiedIds);
   const rawStats = value.stats && typeof value.stats === "object" ? value.stats : {};
   const statKeys = ["unknown", "outside", "excluded", "noRightsSignal", "unsupported", "duplicate", "failures", "staged", "irrelevant", "clusterCap", "regionCap"];
   const stats = Object.fromEntries(statKeys.map(key => [key, Number.isFinite(Number(rawStats[key])) ? Math.max(0, Math.floor(Number(rawStats[key]))) : 0]));
-  const runLog = Array.isArray(value.runLog) ? value.runLog.slice(-500).filter(row => row && typeof row === "object" && typeof row.topic === "string" && ["commons", "internet-archive", "nasa", "ccc-media", "peertube"].includes(row.source)).map(row => ({
+  const runLog = Array.isArray(value.runLog) ? value.runLog.slice(-500).filter(row => row && typeof row === "object" && typeof row.topic === "string" && ALLOWED_DISCOVERY_SOURCES.includes(row.source)).map(row => ({
     topic: row.topic.trim().slice(0, 100), query: typeof row.query === "string" ? row.query.slice(0, 320) : row.topic.trim().slice(0, 100), source: row.source, page: Math.max(1, Math.min(20, Math.floor(Number(row.page) || 1))), tier: Math.max(0, Math.min(2, Math.floor(Number(row.tier) || 0))), tierLabel: typeof row.tierLabel === "string" ? row.tierLabel.slice(0, 80) : "Themenfeld",
     received: Math.max(0, Math.floor(Number(row.received) || 0)), relevant: Math.max(0, Math.floor(Number(row.relevant) || 0)),
     apiPages: Math.max(0, Math.floor(Number(row.apiPages) || 0)), qualifiedBeforeDate: Math.max(0, Math.floor(Number(row.qualifiedBeforeDate) || 0)),

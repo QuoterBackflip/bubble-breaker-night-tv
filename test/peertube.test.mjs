@@ -24,8 +24,10 @@ test("PeerTube pilot uses documented duration and license query filters and retu
   const search = urls.find(url => url.pathname.endsWith("/search/videos"));
   assert.equal(search.searchParams.get("durationMin"), "1200");
   assert.equal(search.searchParams.get("durationMax"), "9000");
+  assert.equal(search.searchParams.get("isLocal"), "true");
   assert.ok(["1", "2", "3", "7", "8"].includes(search.searchParams.get("licence")));
-  assert.equal(peerTubeLimits.instances.length, 3);
+  assert.equal(search.searchParams.get("licenceOneOf"), search.searchParams.get("licence"));
+  assert.equal(peerTubeLimits.instances.length, 8);
 });
 
 test("PeerTube unknown license metadata remains a locked candidate", async () => {

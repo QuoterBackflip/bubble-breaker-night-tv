@@ -193,3 +193,19 @@ test("Commons fill mode advances after a short video and keeps unknown rights as
   assert.equal(results.funnel.runtimeAndFormatQualified, 1);
   assert.equal(results.some(result => result.durationSeconds === 1800 && result.rightsSignalEligible === false), true);
 });
+
+test("Commons CC restream mode filters queries to commercial CC/CC0 categories and drops unclear licenses", async () => {
+  let requestedUrl = null;
+  const clear = page();
+  const unclear = page({ license: "" });
+  unclear.pageid = 99;
+  unclear.imageinfo[0].extmetadata.LicenseShortName.value = "";
+  const results = await searchCommons("ocean", async url => {
+    requestedUrl = new URL(url);
+    return { ok: true, json: async () => ({ query: { pages: [clear, unclear] } }) };
+  }, { limit: 5, ccRestreamOnly: true });
+  assert.match(requestedUrl.searchParams.get("gsrsearch"), /incategory:"CC-BY-4\.0"/);
+  assert.match(requestedUrl.searchParams.get("gsrsearch"), /incategory:"CC-Zero"/);
+  assert.equal(results.length, 1);
+  assert.equal(results[0].pageId, 12);
+});

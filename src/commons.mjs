@@ -82,9 +82,13 @@ export async function searchCommons(query, fetchImpl = fetch, options = {}) {
   const funnel = { pages: 0, raw: 0, runtimeAndFormatQualified: 0, missingLicenseSignal: 0, unknownDuration: 0 };
   let offset = (Math.min(20, Math.max(1, Math.floor(Number(options.page) || 1))) - 1) * limit;
   const qualifiedCount = () => [...records.values()].filter(record => record.technicallyEligible && durationFitsDiscovery(record.durationSeconds)).length;
+  const ccRestreamOnly = options.ccRestreamOnly === true;
+  const searchQuery = ccRestreamOnly
+    ? `filetype:video (incategory:"CC-BY-4.0" OR incategory:"CC-BY-SA-4.0" OR incategory:"CC-Zero" OR incategory:"CC-BY-3.0" OR incategory:"CC-BY-SA-3.0") ${term}`
+    : `filetype:video ${term}`;
   for (let pass = 0; pass < passes && (options.fillQualified === true ? qualifiedCount() < limit : records.size < limit * passes); pass += 1) {
     const params = new URLSearchParams({ action: "query", format: "json", formatversion: "2", generator: "search",
-      gsrnamespace: "6", gsrsearch: `filetype:video ${term}`, gsrlimit: String(limit), ...(offset ? { gsroffset: String(offset) } : {}),
+      gsrnamespace: "6", gsrsearch: searchQuery, gsrlimit: String(limit), ...(offset ? { gsroffset: String(offset) } : {}),
       prop: "imageinfo|videoinfo|categories", viprop: "duration|size|mime", cllimit: "50", iiprop: "url|mime|size|width|height|metadata|extmetadata|sha1|timestamp|mediatype", iiextmetadatalanguage: "en", origin: "*" });
     let response;
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -101,7 +105,7 @@ export async function searchCommons(query, fetchImpl = fetch, options = {}) {
     const pages = data?.query?.pages || [];
     funnel.pages += 1; funnel.raw += pages.length;
     for (const record of pages.map(normalizeCommonsPage)) {
-      if (record.pageId && !record.nonCommercialLicense && !records.has(String(record.pageId))) records.set(String(record.pageId), record);
+      if (record.pageId && !record.nonCommercialLicense && (!ccRestreamOnly || record.rightsSignalEligible) && !records.has(String(record.pageId))) records.set(String(record.pageId), record);
     }
     funnel.runtimeAndFormatQualified = qualifiedCount();
     funnel.unknownDuration = [...records.values()].filter(record => record.durationSeconds == null).length;

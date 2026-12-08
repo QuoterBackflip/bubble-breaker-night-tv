@@ -199,8 +199,13 @@ async function handle(req, res) {
     const sources = catalog.sources.filter(source => source.review?.adapterStatus?.startsWith("active-") && providerById[source.id])
       .map(source => ({ id: source.id, provider: providerById[source.id], name: source.name, adapterStatus: source.review.adapterStatus,
         discoveryOnly: source.review.adapterStatus === "active-discovery-only" }));
-    sources.push({ id: "PEERTUBE-PILOT", provider: "peertube", name: "PeerTube-Pilot · drei geprüfte Instanzen", adapterStatus: "active-review-only", discoveryOnly: false });
-    return sendJson(res, 200, { sources, cataloguedLeads: catalog.cataloguedCount - (sources.length - 1), verifiedSourceCount: sources.length,
+    sources.push(
+      { id: "COMMONS-CC", provider: "commons-cc", name: "Wikimedia Commons · CC BY / CC BY-SA / CC0", adapterStatus: "active-manual-rate-limited", discoveryOnly: false },
+      { id: "IA-OPENSOURCE-MOVIES", provider: "opensource-movies", name: "Open Source Movies (IA · CC/PD)", adapterStatus: "active-manual-rate-limited", discoveryOnly: false },
+      { id: "IA-FEDFLIX", provider: "fedflix", name: "FedFlix / NARA (IA · Public Domain)", adapterStatus: "active-manual-rate-limited", discoveryOnly: false },
+      { id: "PEERTUBE-PILOT", provider: "peertube", name: `PeerTube CC-Netzwerk · ${peerTubeLimits.instances.length} Instanzen (ohne NC)`, adapterStatus: "active-review-only", discoveryOnly: false }
+    );
+    return sendJson(res, 200, { sources, cataloguedLeads: catalog.cataloguedCount - 6, verifiedSourceCount: sources.length,
       broadcastReadyAdapters: sources.filter(source => !source.discoveryOnly && source.provider !== "peertube").length });
   }
   if (url.pathname === "/api/playback" && req.method === "GET") return sendJson(res, 200, { ...playbackState, order: playbackOrder, shuffle: playbackShuffle, played: playbackPlayed, sessionId: playbackSessionId });
@@ -308,14 +313,15 @@ async function handle(req, res) {
     const body = await readJsonBody(req, 8 * 1024);
     const query = boundedText(body?.query, 320);
     if (!query) return sendJson(res, 400, { error: "Gib einen Suchbegriff ein." });
-    const source = ["commons", "internet-archive", "prelinger", "blender-open-movies", "nasa", "ccc-media", "peertube"].includes(body?.source) ? body.source : "commons";
+    const source = ["commons", "commons-cc", "internet-archive", "opensource-movies", "fedflix", "prelinger", "blender-open-movies", "nasa", "ccc-media", "peertube"].includes(body?.source) ? body.source : "commons";
     const requestedVideoType = String(body?.videoType || "all");
     if (requestedVideoType !== "all" && !VIDEO_TYPES.some(type => type.id === requestedVideoType)) return sendJson(res, 400, { error: "Unbekannte Videoart." });
     const limit = Number(body?.limit ?? 10);
     const passes = Number(body?.passes ?? 1);
     const page = Number(body?.page ?? 1);
-    const maxLimit = ["internet-archive", "prelinger"].includes(source) ? internetArchiveLimits.maxResults : source === "blender-open-movies" ? blenderOpenMovieLimits.maxResults : source === "nasa" ? nasaLimits.maxResults : source === "ccc-media" ? cccMediaLimits.maxResults : source === "peertube" ? peerTubeLimits.maxResults : commonsLimits.maxResults;
-    if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit || !Number.isInteger(passes) || passes < 1 || passes > (["internet-archive", "prelinger", "blender-open-movies", "nasa", "ccc-media", "peertube"].includes(source) ? 1 : commonsLimits.maxSearchPasses) || !Number.isInteger(page) || page < 1 || page > 20) {
+    const archiveFamily = ["internet-archive", "opensource-movies", "fedflix", "prelinger"];
+    const maxLimit = archiveFamily.includes(source) ? internetArchiveLimits.maxResults : source === "blender-open-movies" ? blenderOpenMovieLimits.maxResults : source === "nasa" ? nasaLimits.maxResults : source === "ccc-media" ? cccMediaLimits.maxResults : source === "peertube" ? peerTubeLimits.maxResults : commonsLimits.maxResults;
+    if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit || !Number.isInteger(passes) || passes < 1 || passes > ([...archiveFamily, "blender-open-movies", "nasa", "ccc-media", "peertube"].includes(source) ? 1 : commonsLimits.maxSearchPasses) || !Number.isInteger(page) || page < 1 || page > 20) {
       return sendJson(res, 400, { error: `Treffer je Durchlauf: 1–${commonsLimits.maxResults}; Durchläufe: 1–${commonsLimits.maxSearchPasses}.` });
     }
     if (!discoverySearchLimiter.allow()) {
@@ -323,12 +329,13 @@ async function handle(req, res) {
     }
     discoveryRunning = true;
     try {
-      if (["internet-archive", "prelinger"].includes(source)) {
+      if (archiveFamily.includes(source)) {
         const found = await searchInternetArchive(query, fetch, { limit, page, source, fillQualified: true, pages: 5 });
         for (const record of found) discoveryRecords.set(record.pageId, { ...record, discoveryQuery: query });
         while (discoveryRecords.size > 5_000) discoveryRecords.delete(discoveryRecords.keys().next().value);
         const items = await loadCatalog();
-        const known = new Set(items.flatMap(item => [item.archiveIdentifier ? `${item.provider === "prelinger" ? "prelinger" : "ia"}:${item.archiveIdentifier}` : item.commonsPageId ? String(item.commonsPageId) : "", item.sourceSha1 ? `sha1:${String(item.sourceSha1).toLowerCase()}` : ""].filter(Boolean)));
+        const archivePrefix = entry => entry.provider === "prelinger" ? "prelinger" : entry.provider === "opensource-movies" ? "osm" : entry.provider === "fedflix" ? "fedflix" : "ia";
+        const known = new Set(items.flatMap(item => [item.archiveIdentifier ? `${archivePrefix(item)}:${item.archiveIdentifier}` : item.commonsPageId ? String(item.commonsPageId) : "", item.sourceSha1 ? `sha1:${String(item.sourceSha1).toLowerCase()}` : ""].filter(Boolean)));
         const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
         return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes: 1, resultCap: limit, funnel: found.funnel, results: records.map(record => ({
           pageId: record.pageId, provider: source, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.fileUrl, sha1: record.sha1, creator: record.creator, videoType: record.videoType,
@@ -403,14 +410,14 @@ async function handle(req, res) {
             publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, discoveryOnly: false, durationState: classifyDiscoveryDuration(record.durationSeconds),
             durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude", alreadyAdded: known.has(record.pageId) })) });
       }
-      const found = await searchCommons(query, fetch, { limit, passes, page, fillQualified: true });
-      for (const record of found.filter(record => record.pageId)) discoveryRecords.set(String(record.pageId), { ...record, discoveryQuery: query });
+      const found = await searchCommons(query, fetch, { limit, passes, page, fillQualified: true, ccRestreamOnly: source === "commons-cc" });
+      for (const record of found.filter(record => record.pageId)) discoveryRecords.set(String(record.pageId), { ...record, provider: source, discoveryQuery: query });
       while (discoveryRecords.size > 5_000) discoveryRecords.delete(discoveryRecords.keys().next().value);
       const items = await loadCatalog();
       const known = new Map(items.filter(item => item.commonsPageId).map(item => [String(item.commonsPageId), item]));
       const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
-      return sendJson(res, 200, { found: records.length, query, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes, resultCap: limit * passes, funnel: found.funnel, results: records.map(record => ({
-        pageId: record.pageId, provider: "commons", title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.fileUrl, sha1: record.sha1, videoType: record.videoType,
+      return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes, resultCap: limit * passes, funnel: found.funnel, results: records.map(record => ({
+        pageId: record.pageId, provider: source, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.fileUrl, sha1: record.sha1, videoType: record.videoType,
         creator: record.creator, country: record.country || "Nicht angegeben",
         language: record.descriptionLanguage || "Nicht angegeben", description: record.description,
         categories: record.categories, contentLabels: record.contentLabels, contentSafety: record.contentSafety,
@@ -442,7 +449,8 @@ async function handle(req, res) {
     discoveryRunning = true;
     try {
       const items = await loadCatalog();
-      const known = new Set(items.flatMap(item => [item.archiveIdentifier ? `${item.provider === "prelinger" ? "prelinger" : "ia"}:${item.archiveIdentifier}` : String(item.commonsPageId || ""), item.cccGuid ? `ccc:${item.cccGuid}` : "", item.nasaId ? `nasa:${item.nasaId}` : "", item.peerTubePageId || (item.peerTubeInstance && item.peerTubeUuid ? `pt:${new URL(item.peerTubeInstance).hostname}:${item.peerTubeUuid}` : ""), item.sourceSha1 ? `sha1:${String(item.sourceSha1).toLowerCase()}` : ""].filter(Boolean)));
+      const archivePrefix = entry => entry.provider === "prelinger" ? "prelinger" : entry.provider === "opensource-movies" ? "osm" : entry.provider === "fedflix" ? "fedflix" : "ia";
+      const known = new Set(items.flatMap(item => [item.archiveIdentifier ? `${archivePrefix(item)}:${item.archiveIdentifier}` : String(item.commonsPageId || ""), item.cccGuid ? `ccc:${item.cccGuid}` : "", item.nasaId ? `nasa:${item.nasaId}` : "", item.peerTubePageId || (item.peerTubeInstance && item.peerTubeUuid ? `pt:${new URL(item.peerTubeInstance).hostname}:${item.peerTubeUuid}` : ""), item.sourceSha1 ? `sha1:${String(item.sourceSha1).toLowerCase()}` : ""].filter(Boolean)));
       const results = [];
       for (const pageId of ids) {
         if (results.length) await new Promise(resolve => setTimeout(resolve, 250));
@@ -491,11 +499,18 @@ async function handle(req, res) {
           results.push({ pageId, id, title: item.title, outcome: "metadata-ready", blockedReason: item.blockedReason });
           continue;
         }
-        if (["internet-archive", "prelinger"].includes(record.provider)) {
+        if (["internet-archive", "prelinger", "opensource-movies", "fedflix"].includes(record.provider)) {
+          const sourceText = record.provider === "prelinger"
+            ? "Prelinger Archives · Internet Archive · noch ungeprüft"
+            : record.provider === "opensource-movies"
+              ? "Open Source Movies · Internet Archive · noch ungeprüft"
+              : record.provider === "fedflix"
+                ? "FedFlix / NARA · Internet Archive · noch ungeprüft"
+                : "Internet Archive · noch ungeprüft";
           const item = {
             id, provider: record.provider, archiveIdentifier: record.archiveIdentifier, sourceCollection: record.sourceCollection || "", title: record.title,
             workflowArea: "review", searchSessionId: boundedText(body?.searchSessionId, 80),
-            genre: boundedText(record.discoveryQuery || body?.query, 80) || "International", source: record.provider === "prelinger" ? "Prelinger Archives · Internet Archive · noch ungeprüft" : "Internet Archive · noch ungeprüft",
+            genre: boundedText(record.discoveryQuery || body?.query, 80) || "International", source: sourceText,
             status: "candidate", redistribution: false, file: "", originalPageUrl: record.pageUrl, archivePageUrl: record.pageUrl,
             directMediaUrl: record.fileUrl, directSources: record.directSources,
             selectedDirectSourceUrl: chooseDirectSource({ ...record, archiveIdentifier: record.archiveIdentifier })?.url || "",
@@ -583,16 +598,17 @@ async function handle(req, res) {
     if (!record) return sendJson(res, 409, { error: "Der Treffer ist abgelaufen. Bitte erneut suchen." });
     const items = await loadCatalog();
     const dismissedRecord = record;
-    let item = ["internet-archive", "prelinger"].includes(dismissedRecord.provider)
+    const archiveFamily = ["internet-archive", "prelinger", "opensource-movies", "fedflix"];
+    let item = archiveFamily.includes(dismissedRecord.provider)
       ? items.find(entry => entry.provider === dismissedRecord.provider && entry.archiveIdentifier === dismissedRecord.archiveIdentifier)
       : dismissedRecord.provider === "nasa" ? items.find(entry => entry.nasaId === dismissedRecord.nasaId)
         : dismissedRecord.provider === "ccc-media" ? items.find(entry => entry.cccGuid === dismissedRecord.cccGuid)
           : ["peertube", "blender-open-movies"].includes(dismissedRecord.provider) ? items.find(entry => entry.peerTubePageId === dismissedRecord.pageId)
           : items.find(entry => String(entry.commonsPageId || "") === pageId);
     if (!item) {
-      item = ["internet-archive", "prelinger"].includes(dismissedRecord.provider) ? {
+      item = archiveFamily.includes(dismissedRecord.provider) ? {
         id: randomUUID(), provider: record.provider, archiveIdentifier: record.archiveIdentifier, sourceCollection: record.sourceCollection || "", originalPageUrl: record.pageUrl, archivePageUrl: record.pageUrl,
-        title: record.title, genre: boundedText(record.discoveryQuery, 80) || "International", source: record.provider === "prelinger" ? "Prelinger Archives · Nutzerentscheidung" : "Internet Archive · Nutzerentscheidung",
+        title: record.title, genre: boundedText(record.discoveryQuery, 80) || "International", source: `${record.sourceCollection || "Internet Archive"} · Nutzerentscheidung`,
         status: "blocked", redistribution: false, file: "", workflowArea: "archive", archivedAt: new Date().toISOString(), archiveReason: "rejected", discoveryDisposition: "rejected", rejectedAt: new Date().toISOString(),
         blockedReason: "Vom Nutzer aus der Discovery verworfen.", rightsReview: null, addedAt: new Date().toISOString()
       } : dismissedRecord.provider === "nasa" ? {

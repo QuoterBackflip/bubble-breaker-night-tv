@@ -136,3 +136,9 @@ test("standard duration is 20 to 150 minutes inclusive; short clips require an e
   assert.equal(canStageDiscoveryDuration(9_001, true), false);
   assert.equal(canStageDiscoveryDuration(null, true), false);
 });
+
+test("Chaos batch plan and history support CC-focused restream sources", () => {
+  const ccPlan = buildChaosBatchPlan([], ["commons-cc", "opensource-movies", "fedflix", "peertube"]);
+  assert.deepEqual([...new Set(ccPlan.map(item => item.source))], ["commons-cc", "opensource-movies", "fedflix", "peertube"]);
+  assert.equal(normalizeDiscoveryHistory({ pageIds: ["osm:item-1", "fedflix:item-2", "prelinger:item-3"] }).pageIds.length, 3);
+});

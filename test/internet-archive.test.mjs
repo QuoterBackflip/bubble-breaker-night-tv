@@ -185,3 +185,38 @@ test("Prelinger search is collection-scoped, verifies item membership, and prese
   assert.equal(records[0].pageUrl, "https://archive.org/details/plow_that_broke_the_plains");
   assert.match(records[0].fileUrl, /archive\.org\/download\/plow_that_broke_the_plains/);
 });
+
+test("Open Source Movies and FedFlix sub-sources scope to their IA collections and exclude NC licenses", async () => {
+  const seenQueries = [];
+  const fetchMock = async input => {
+    const url = String(input);
+    if (url.includes("advancedsearch.php")) {
+      const q = new URL(url).searchParams.get("q");
+      seenQueries.push(q);
+      if (q.includes("collection:opensource_movies")) {
+        return response({ response: { docs: [{ identifier: "osm-cc-doc" }, { identifier: "wrong-osm" }] } });
+      }
+      return response({ response: { docs: [{ identifier: "fedflix-pd-film" }] } });
+    }
+    const id = decodeURIComponent(url.split("/").at(-1));
+    if (id === "osm-cc-doc") {
+      return response({ metadata: { title: "Open Source Doc", collection: ["opensource_movies"], licenseurl: "https://creativecommons.org/licenses/by/4.0/" }, files: [{ name: "doc.mp4", format: "h.264", length: "1500", size: "90000000" }] });
+    }
+    if (id === "wrong-osm") {
+      return response({ metadata: { title: "Wrong Collection", collection: ["other_collection"] }, files: [{ name: "wrong.mp4", format: "h.264", length: "1500", size: "90000000" }] });
+    }
+    return response({ metadata: { title: "FedFlix NARA Film", collection: ["FedFlix"], licenseurl: "https://creativecommons.org/publicdomain/zero/1.0/" }, files: [{ name: "nara.mp4", format: "h.264", length: "1600", size: "90000000" }] });
+  };
+  const osmRecords = await searchInternetArchive("nature", fetchMock, { source: "opensource-movies", limit: 5 });
+  const fedRecords = await searchInternetArchive("space", fetchMock, { source: "fedflix", limit: 5 });
+  assert.match(seenQueries[0], /collection:opensource_movies AND mediatype:movies/);
+  assert.match(seenQueries[1], /collection:FedFlix AND mediatype:movies/);
+  assert.equal(osmRecords.length, 1);
+  assert.equal(osmRecords[0].provider, "opensource-movies");
+  assert.equal(osmRecords[0].pageId, "osm:osm-cc-doc");
+  assert.equal(osmRecords[0].sourceCollection, "Open Source Movies");
+  assert.equal(fedRecords.length, 1);
+  assert.equal(fedRecords[0].provider, "fedflix");
+  assert.equal(fedRecords[0].pageId, "fedflix:fedflix-pd-film");
+  assert.equal(fedRecords[0].sourceCollection, "FedFlix / NARA");
+});

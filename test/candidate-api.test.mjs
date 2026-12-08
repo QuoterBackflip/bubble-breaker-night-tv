@@ -65,6 +65,13 @@ test("manual imports are disabled while existing media and rights gates remain p
   assert.match(homepageHtml, /select-all-approved/);
   assert.match(homepageHtml, /id="discovery-limit"/);
   assert.match(homepageHtml, /id="discovery-source"/);
+  assert.match(homepageHtml, /viewport-fit=cover/);
+  assert.match(homepageHtml, /id="toggle-manual-discovery"/);
+  assert.match(homepageHtml, /id="select-cc-sources"/);
+  assert.match(homepageHtml, /id="select-all-sources"/);
+  assert.match(homepageHtml, /value="commons-cc" checked/);
+  assert.match(homepageHtml, /value="opensource-movies" checked/);
+  assert.match(homepageHtml, /value="fedflix" checked/);
   assert.match(homepageHtml, /value="commons" checked/);
   assert.match(homepageHtml, /value="internet-archive" checked/);
   assert.match(homepageHtml, /value="prelinger" checked/);
@@ -138,9 +145,9 @@ test("manual imports are disabled while existing media and rights gates remain p
   assert.match(broadcastText, /currentTime: player\.currentTime/);
   assert.match(broadcastText, /NotAllowedError/);
   const sourceStatus = await (await fetch(`${base}/api/discovery-sources`)).json();
-  assert.deepEqual(sourceStatus.sources.map(source => source.provider), ["internet-archive", "commons", "nasa", "prelinger", "ccc-media", "blender-open-movies", "peertube"]);
-  assert.equal(sourceStatus.verifiedSourceCount, 7);
-  assert.equal(sourceStatus.broadcastReadyAdapters, 5);
+  assert.deepEqual(sourceStatus.sources.map(source => source.provider), ["internet-archive", "commons", "nasa", "prelinger", "ccc-media", "blender-open-movies", "commons-cc", "opensource-movies", "fedflix", "peertube"]);
+  assert.equal(sourceStatus.verifiedSourceCount, 10);
+  assert.equal(sourceStatus.broadcastReadyAdapters, 8);
   assert.equal(sourceStatus.cataloguedLeads, 96);
   assert.equal(sourceStatus.sources.find(source => source.provider === "nasa").discoveryOnly, true);
   assert.equal(sourceStatus.sources.find(source => source.provider === "ccc-media").discoveryOnly, false);

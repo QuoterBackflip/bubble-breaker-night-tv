@@ -9,7 +9,16 @@ import java.net.URI
 /** Enforces the same safe-source and manual-rights gate as the web app. */
 object RightsGate {
     private const val MAX_BITRATE = 5_000_000L
-    private val peerTubeInstances = setOf("framatube.org", "tilvids.com", "peertube.tv")
+    private val peerTubeInstances = setOf(
+        "framatube.org",
+        "tilvids.com",
+        "peertube.tv",
+        "diode.zone",
+        "peertube.debian.social",
+        "peertube.linuxrocks.online",
+        "videos.trom.tf",
+        "video.liberta.vip"
+    )
     private val videoExtensions = Regex("\\.(mp4|webm|ogv|ogg|m4v)$", RegexOption.IGNORE_CASE)
 
     fun normalizeHttps(value: String): String {
@@ -26,7 +35,14 @@ object RightsGate {
         val preferred = eligible.firstOrNull { it.url == item.selectedDirectSourceUrl }
             ?: eligible.minByOrNull { it.bitrate }
         if (preferred != null) return preferred.url
-        val sourceDoesNotExposeBitrate = item.provider !in setOf(ProviderId.COMMONS, ProviderId.INTERNET_ARCHIVE, ProviderId.PRELINGER)
+        val sourceDoesNotExposeBitrate = item.provider !in setOf(
+            ProviderId.COMMONS,
+            ProviderId.COMMONS_CC,
+            ProviderId.INTERNET_ARCHIVE,
+            ProviderId.OPEN_SOURCE_MOVIES,
+            ProviderId.FEDFLIX,
+            ProviderId.PRELINGER
+        )
         return if (safeDirect && (item.directSources.isEmpty() || sourceDoesNotExposeBitrate)) item.directMediaUrl else ""
     }
 
@@ -36,8 +52,8 @@ object RightsGate {
         val host = uri.host.lowercase()
         val path = uri.path ?: return false
         return when (provider) {
-            ProviderId.COMMONS -> host == "upload.wikimedia.org" && videoExtensions.containsMatchIn(path)
-            ProviderId.INTERNET_ARCHIVE, ProviderId.PRELINGER -> {
+            ProviderId.COMMONS, ProviderId.COMMONS_CC -> host == "upload.wikimedia.org" && videoExtensions.containsMatchIn(path)
+            ProviderId.INTERNET_ARCHIVE, ProviderId.PRELINGER, ProviderId.OPEN_SOURCE_MOVIES, ProviderId.FEDFLIX -> {
                 val parts = path.split('/').filter(String::isNotBlank)
                 host == "archive.org" && parts.size == 3 && parts[0] == "download" &&
                     parts[1].matches(Regex("[A-Za-z0-9._-]{1,120}")) && videoExtensions.containsMatchIn(parts[2])

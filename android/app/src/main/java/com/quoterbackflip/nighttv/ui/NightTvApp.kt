@@ -119,12 +119,15 @@ fun NightTvApp() {
     var licenseFilter by remember { mutableStateOf(LicenseSignalFilter.ALL) }
     val activeProviders = remember {
         mutableStateListOf(
-            ProviderId.COMMONS,
-            ProviderId.INTERNET_ARCHIVE,
+            ProviderId.COMMONS_CC,
+            ProviderId.OPEN_SOURCE_MOVIES,
+            ProviderId.FEDFLIX,
+            ProviderId.PEERTUBE,
+            ProviderId.BLENDER_OPEN_MOVIES,
             ProviderId.PRELINGER,
             ProviderId.CCC_MEDIA,
-            ProviderId.BLENDER_OPEN_MOVIES,
-            ProviderId.PEERTUBE,
+            ProviderId.COMMONS,
+            ProviderId.INTERNET_ARCHIVE,
             ProviderId.NASA
         )
     }
@@ -343,6 +346,16 @@ fun NightTvApp() {
                             if (p in activeProviders && activeProviders.size > 1) activeProviders.remove(p)
                             else if (p !in activeProviders) activeProviders.add(p)
                         },
+                        onSelectCcOnlyProviders = {
+                            activeProviders.clear()
+                            activeProviders.addAll(ProviderId.entries.filter { it.isCcRestreamFocused })
+                            statusMessage = "Nur CC-/PD-fokussierte Quellen aktiviert (ohne NC)."
+                        },
+                        onSelectAllProviders = {
+                            activeProviders.clear()
+                            activeProviders.addAll(ProviderId.entries)
+                            statusMessage = "Alle aktiven Quellen ausgewählt."
+                        },
                         licenseFilter = licenseFilter,
                         onSelectLicenseFilter = { licenseFilter = it },
                         onSearch = { runSearch(surprise = false) },
@@ -469,6 +482,8 @@ private fun DiscoveryMobileTab(
     total: Int,
     activeProviders: List<ProviderId>,
     onToggleProvider: (ProviderId) -> Unit,
+    onSelectCcOnlyProviders: () -> Unit,
+    onSelectAllProviders: () -> Unit,
     licenseFilter: LicenseSignalFilter,
     onSelectLicenseFilter: (LicenseSignalFilter) -> Unit,
     onSearch: () -> Unit,
@@ -547,7 +562,25 @@ private fun DiscoveryMobileTab(
             }
 
             Spacer(Modifier.height(8.dp))
-            Text("Aktive Quellen", fontSize = 11.sp, color = Color(0xFF94A3B8))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Aktive Quellen", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = activeProviders.isNotEmpty() && activeProviders.all { it.isCcRestreamFocused },
+                        onClick = onSelectCcOnlyProviders,
+                        label = { Text("Nur CC/PD", fontSize = 11.sp, maxLines = 1) }
+                    )
+                    FilterChip(
+                        selected = activeProviders.size == ProviderId.entries.size,
+                        onClick = onSelectAllProviders,
+                        label = { Text("Alle", fontSize = 11.sp, maxLines = 1) }
+                    )
+                }
+            }
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -876,7 +909,10 @@ private fun ReviewMobileTab(
                         )
 
                         Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Button(
                                 onClick = {
                                     val now = Instant.now().toString()
@@ -920,26 +956,27 @@ private fun ReviewMobileTab(
                                     )
                                     onSaveApproval(updated)
                                 },
-                                modifier = Modifier.heightIn(min = 44.dp)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
                                 Text("Speichern", maxLines = 1)
                             }
 
-                            if (item.status == ApprovalStatus.APPROVED) {
-                                Button(
-                                    onClick = { onAddToSendList(item) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                                    modifier = Modifier.heightIn(min = 44.dp)
-                                ) {
-                                    Text("Zur Sendeliste", maxLines = 1)
-                                }
-                            }
-
                             OutlinedButton(
                                 onClick = { onDelete(item) },
-                                modifier = Modifier.heightIn(min = 44.dp)
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Text("Löschen", maxLines = 1)
+                            }
+                        }
+
+                        if (item.status == ApprovalStatus.APPROVED) {
+                            Spacer(Modifier.height(8.dp))
+                            Button(
+                                onClick = { onAddToSendList(item) },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Text("Zur Sendeliste hinzufügen", maxLines = 1)
                             }
                         }
                     }
@@ -1007,45 +1044,53 @@ private fun BroadcastMobileTab(
             )
         }
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            OutlinedButton(
-                onClick = { onSelectIndex((safeIndex - 1 + playlist.size) % playlist.size) },
-                modifier = Modifier.heightIn(min = 48.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(Icons.Default.SkipPrevious, contentDescription = "Vorheriges")
+                OutlinedButton(
+                    onClick = { onSelectIndex((safeIndex - 1 + playlist.size) % playlist.size) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Default.SkipPrevious, contentDescription = "Vorheriges")
+                }
+                OutlinedButton(
+                    onClick = {
+                        onSelectIndex(
+                            if (shuffleEnabled && playlist.size > 1) {
+                                (playlist.indices - safeIndex).random()
+                            } else {
+                                (safeIndex + 1) % playlist.size
+                            }
+                        )
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Default.SkipNext, contentDescription = "Nächstes")
+                }
+                FilterChip(
+                    selected = shuffleEnabled,
+                    onClick = onToggleShuffle,
+                    leadingIcon = { Icon(Icons.Default.Shuffle, contentDescription = null) },
+                    label = { Text("Shuffle", maxLines = 1) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
             }
-            OutlinedButton(
-                onClick = {
-                    onSelectIndex(
-                        if (shuffleEnabled && playlist.size > 1) {
-                            (playlist.indices - safeIndex).random()
-                        } else {
-                            (safeIndex + 1) % playlist.size
-                        }
-                    )
-                },
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Icon(Icons.Default.SkipNext, contentDescription = "Nächstes")
-            }
-            FilterChip(
-                selected = shuffleEnabled,
-                onClick = onToggleShuffle,
-                leadingIcon = { Icon(Icons.Default.Shuffle, contentDescription = null) },
-                label = { Text("Shuffle", maxLines = 1) }
-            )
-            Spacer(Modifier.weight(1f))
             Button(
                 onClick = onEnterCleanFeed,
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
-                modifier = Modifier.heightIn(min = 48.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
             ) {
                 Icon(Icons.Default.Cast, contentDescription = null)
-                Spacer(Modifier.width(4.dp))
-                Text("Vollbild", maxLines = 1)
+                Spacer(Modifier.width(6.dp))
+                Text("Vollbild Clean-Feed", maxLines = 1)
             }
         }
 

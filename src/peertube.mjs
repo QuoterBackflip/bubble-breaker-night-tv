@@ -1,12 +1,17 @@
 import { assessSafeStreamMetadata } from "./safe-stream-filter.mjs";
 import { isNonCommercialLicense } from "./license-policy.mjs";
 
-// Pilot instances were checked against their public config and REST search API
-// on 2026-11-02. Keep this list deliberately small and easy to audit.
+// Verified CC-friendly PeerTube instances checked live against their REST search API.
+// All hosts serve direct MP4 streams under their own HTTPS origin and support licenceOneOf filtering.
 export const PEERTUBE_INSTANCES = Object.freeze([
   "https://framatube.org",
   "https://tilvids.com",
-  "https://peertube.tv"
+  "https://peertube.tv",
+  "https://diode.zone",
+  "https://peertube.debian.social",
+  "https://peertube.linuxrocks.online",
+  "https://videos.trom.tf",
+  "https://video.liberta.vip"
 ]);
 const MIN_DURATION = 20 * 60;
 const MAX_DURATION = 150 * 60;
@@ -98,18 +103,24 @@ export async function searchPeerTubeVideos(query, fetchImpl = fetch, options = {
   if (!term) throw new Error("Gib einen Suchbegriff ein.");
   const target = Math.max(1, Math.min(25, Math.floor(Number(options.limit) || 10)));
   const maxPages = Math.max(1, Math.min(MAX_PAGES_PER_INSTANCE, Math.floor(Number(options.pages) || MAX_PAGES_PER_INSTANCE)));
+  const perInstanceTarget = Math.max(2, Math.ceil(target / 3));
   const records = new Map();
   const errors = [];
+  const licensePasses = options.ccOnly === true ? [1, 2, 7, 8] : [1, 2, 7, 8, 3, null];
   for (const instance of PEERTUBE_INSTANCES) {
     const discovered = new Map();
-    // Use the instance's documented licence filter for reusable-license signals,
-    // plus one unfiltered pass so unknown declarations remain visible as blocked.
-    for (const licence of [1, 2, 7, 8, null]) {
+    // Query commercial-restream-friendly CC licences first (1=CC BY, 2=CC BY-SA,
+    // 7=CC0, 8=PD) using both legacy `licence` and PeerTube v5+ `licenceOneOf`,
+    // restricted to local videos so direct media URLs match the instance host.
+    for (const licence of licensePasses) {
       let start = 0;
       for (let page = 0; page < maxPages; page += 1) {
         const url = new URL(`${instance}/api/v1/search/videos`);
-        for (const [key, value] of Object.entries({ search: term, count: PAGE_SIZE, start, durationMin: MIN_DURATION, durationMax: MAX_DURATION, nsfw: "false", sort: "-publishedAt" })) url.searchParams.set(key, String(value));
-        if (licence != null) url.searchParams.set("licence", String(licence));
+        for (const [key, value] of Object.entries({ search: term, count: PAGE_SIZE, start, durationMin: MIN_DURATION, durationMax: MAX_DURATION, nsfw: "false", isLocal: "true", sort: "-publishedAt" })) url.searchParams.set(key, String(value));
+        if (licence != null) {
+          url.searchParams.set("licence", String(licence));
+          url.searchParams.set("licenceOneOf", String(licence));
+        }
         try {
           const result = await getJson(url, fetchImpl);
           const videos = Array.isArray(result?.data) ? result.data : [];
@@ -118,17 +129,22 @@ export async function searchPeerTubeVideos(query, fetchImpl = fetch, options = {
           start += videos.length;
         } catch (error) { errors.push(`${new URL(instance).hostname}: ${error.message}`); break; }
       }
+      if (discovered.size >= perInstanceTarget) break;
     }
     let checked = 0;
+    let instanceAdded = 0;
     for (const video of discovered.values()) {
-      if (checked >= MAX_DETAILS || records.size >= target) break;
+      if (checked >= MAX_DETAILS || instanceAdded >= perInstanceTarget || records.size >= target) break;
       const duration = Number(video.duration);
       if (duration < MIN_DURATION || duration > MAX_DURATION) continue;
       checked += 1;
       try {
         const detail = await getJson(`${instance}/api/v1/videos/${encodeURIComponent(video.uuid)}`, fetchImpl);
         const record = normalizeDetail(instance, video, detail);
-        if (record) records.set(record.pageId, record);
+        if (record && !records.has(record.pageId)) {
+          records.set(record.pageId, record);
+          instanceAdded += 1;
+        }
       } catch (error) { errors.push(`${new URL(instance).hostname}: ${error.message}`); }
     }
     if (records.size >= target) break;

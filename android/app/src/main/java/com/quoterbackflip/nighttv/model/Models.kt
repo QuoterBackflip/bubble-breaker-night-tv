@@ -27,14 +27,18 @@ enum class ProviderId(
     val wireValue: String,
     val displayName: String,
     val shortName: String,
-    val discoveryOnly: Boolean = false
+    val discoveryOnly: Boolean = false,
+    val isCcRestreamFocused: Boolean = false
 ) {
-    COMMONS("commons", "Wikimedia Commons", "Commons"),
-    INTERNET_ARCHIVE("internet-archive", "Internet Archive", "Archive"),
+    COMMONS_CC("commons-cc", "Commons · CC BY / SA / CC0", "Commons CC", isCcRestreamFocused = true),
+    OPEN_SOURCE_MOVIES("opensource-movies", "Open Source Movies (IA · CC/PD)", "Open Source", isCcRestreamFocused = true),
+    FEDFLIX("fedflix", "FedFlix / NARA (IA · PD)", "FedFlix", isCcRestreamFocused = true),
+    PEERTUBE("peertube", "PeerTube · 8 CC-Instanzen", "PeerTube", isCcRestreamFocused = true),
+    BLENDER_OPEN_MOVIES("blender-open-movies", "Blender Open Movies · CC BY 3.0", "Blender", isCcRestreamFocused = true),
     PRELINGER("prelinger", "Prelinger Archives", "Prelinger"),
     CCC_MEDIA("ccc-media", "CCC media.ccc.de", "CCC"),
-    BLENDER_OPEN_MOVIES("blender-open-movies", "Blender Open Movies", "Blender"),
-    PEERTUBE("peertube", "PeerTube-Pilot", "PeerTube"),
+    COMMONS("commons", "Wikimedia Commons (alle)", "Commons"),
+    INTERNET_ARCHIVE("internet-archive", "Internet Archive", "Archive"),
     NASA("nasa", "NASA (nur Vorschau)", "NASA", discoveryOnly = true);
 
     companion object {

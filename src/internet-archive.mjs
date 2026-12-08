@@ -58,6 +58,8 @@ function normalizeArchiveItem(searchDoc, metadata, source = "internet-archive") 
   if (!/^[A-Za-z0-9._-]{1,120}$/.test(identifier)) return null;
   const itemCollections = (Array.isArray(metadata?.metadata?.collection) ? metadata.metadata.collection : [metadata?.metadata?.collection]).map(value => plain(value, 100).toLowerCase());
   if (source === "prelinger" && !itemCollections.includes("prelinger")) return null;
+  if (source === "opensource-movies" && !itemCollections.includes("opensource_movies")) return null;
+  if (source === "fedflix" && !itemCollections.includes("fedflix")) return null;
   const files = (Array.isArray(metadata?.files) ? metadata.files : []).filter(file => {
     const name = String(file?.name || "");
     const ext = (name.match(/\.[^.]+$/)?.[0] || "").toLowerCase();
@@ -98,8 +100,10 @@ function normalizeArchiveItem(searchDoc, metadata, source = "internet-archive") 
   const directSources = files.map(file => ({ url: file.url, name: file.name, label: file.name, type: file.type, bitrate: file.bitrate, size: file.size, durationSeconds: file.durationSeconds, sha1: file.sha1 }));
   const selected = directSources.filter(source => source.bitrate > 0 && source.bitrate <= 5_000_000)
     .sort((a, b) => a.bitrate - b.bitrate)[0] || directSources[0];
+  const prefix = source === "prelinger" ? "prelinger" : source === "opensource-movies" ? "osm" : source === "fedflix" ? "fedflix" : "ia";
+  const collectionLabel = source === "prelinger" ? "Prelinger Archives" : source === "opensource-movies" ? "Open Source Movies" : source === "fedflix" ? "FedFlix / NARA" : "";
   return {
-    provider: source, pageId: `${source === "prelinger" ? "prelinger" : "ia"}:${identifier}`, archiveIdentifier: identifier, sourceCollection: source === "prelinger" ? "Prelinger Archives" : "", title,
+    provider: source, pageId: `${prefix}:${identifier}`, archiveIdentifier: identifier, sourceCollection: collectionLabel, title,
     pageUrl: `https://archive.org/details/${encodeURIComponent(identifier)}`, fileUrl: primary.url,
     directSources, selectedDirectSourceUrl: selected.url, durationSeconds: primary.durationSeconds,
     captions, englishCaptions: captions.filter(caption => caption.language === "en"), germanCaptions: captions.filter(caption => caption.language === "de"),
@@ -126,8 +130,11 @@ export async function searchInternetArchive(query, fetchImpl = fetch, options = 
   const seenIds = new Set();
   const funnel = { pages: 0, raw: 0, durationFormatQualified: 0, missingLicenseSignal: 0, duplicates: 0 };
   for (let pageOffset = 0; pageOffset < maxPages && records.length < limit; pageOffset += 1) {
-    const source = options.source === "prelinger" ? "prelinger" : "internet-archive";
-    const scopedTerm = source === "prelinger" ? `collection:prelinger AND mediatype:movies AND ${term}` : `mediatype:movies AND ${term}`;
+    const source = ["prelinger", "opensource-movies", "fedflix"].includes(options.source) ? options.source : "internet-archive";
+    const scopedTerm = source === "prelinger" ? `collection:prelinger AND mediatype:movies AND ${term}`
+      : source === "opensource-movies" ? `collection:opensource_movies AND mediatype:movies AND ${term}`
+        : source === "fedflix" ? `collection:FedFlix AND mediatype:movies AND ${term}`
+          : `mediatype:movies AND ${term}`;
     const params = new URLSearchParams({ q: scopedTerm, output: "json", rows: String(limit), page: String(startPage + pageOffset), "sort[]": "publicdate desc" });
     for (const field of ["identifier", "title", "creator", "licenseurl", "collection", "date", "publicdate"]) params.append("fl[]", field);
     const response = await fetchImpl(`${SEARCH_API}?${params}`, { headers: { "User-Agent": "EgoPlaceboBubbleBreaker/0.3 (local video discovery)", Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });

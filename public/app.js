@@ -2,6 +2,7 @@ import { buildQueue, decideVote, isSafeCommonsMediaUrl, isSafeInternetArchiveMed
 import { buildChaosBatchPlan, filterCurrentSearchResults, filterUnmanagedDiscoveryResults, normalizeChaosSession, normalizeDiscoveryHistory, rememberChaosBatch, selectDiverseDiscoveryResults } from "/discovery-state.mjs";
 import { paginateReviewCandidates } from "/review-performance.mjs";
 import { getAutoRightsEvidence } from "/rights-evidence.mjs";
+import { PEERTUBE_INSTANCES } from "/peertube.mjs";
 
 document.documentElement.dataset.nightTvRuntime = "ready";
 
@@ -65,7 +66,16 @@ function renderChaosDiagnostics() {
   }
   for (const row of state.chaosRunLog) {
     const item = document.createElement("li");
-    const sourceName = row.source === "commons" ? "Wikimedia Commons" : row.source === "nasa" ? "NASA · Discovery-only" : row.source === "ccc-media" ? "CCC media.ccc.de" : row.source === "prelinger" ? "Prelinger Archives" : row.source === "blender-open-movies" ? "Blender Open Movies" : row.source === "peertube" ? "PeerTube-Pilot" : "Internet Archive";
+    const sourceName = row.source === "commons" ? "Wikimedia Commons"
+      : row.source === "commons-cc" ? "Wikimedia Commons · CC-Filter"
+        : row.source === "nasa" ? "NASA · Discovery-only"
+          : row.source === "ccc-media" ? "CCC media.ccc.de"
+            : row.source === "prelinger" ? "Prelinger Archives"
+              : row.source === "opensource-movies" ? "Open Source Movies (IA)"
+                : row.source === "fedflix" ? "FedFlix / NARA (IA)"
+                  : row.source === "blender-open-movies" ? "Blender Open Movies"
+                    : row.source === "peertube" ? "PeerTube CC-Netzwerk"
+                      : "Internet Archive";
     item.textContent = row.skipped
       ? `${sourceName} · Stufe ${row.tier}: ${row.tierLabel || row.topic} · übersprungen; vorherige Stufe lieferte ${row.relevant} verwertbare Treffer`
       : `${sourceName} · Stufe ${row.tier}: ${row.tierLabel || row.topic} · „${row.query}“, ab Seite ${row.page || 1} · ${row.apiPages || 0} API-Seiten / ${row.received} Rohfunde, ${row.qualifiedBeforeDate || 0} technisch passend vor Datum, ${row.dateFiltered} außerhalb „${row.dateMode || "Zeitraum"}" (davon ${row.unknownDate} ohne Upload-Datum), ${row.unknownDuration} ohne Laufzeit, ${row.outsideDuration} außerhalb 20–150 Min., ${row.unsupportedFormat} Format/URL ungeeignet, ${row.missingLicenseSignal} ohne Lizenzsignal, ${row.unsafeMetadata} Safety-Ausschlüsse, ${row.duplicate} bekannte oder wiederholte IDs, ${row.relevant} prüfbar, ${row.staged} neu übernommen${row.clusterCap || row.regionCap ? `, ${row.clusterCap} Themenlimit, ${row.regionCap} Regionslimit` : ""}${row.error ? ` · Fehler: ${row.error}` : ""}`;
@@ -310,7 +320,7 @@ function renderDiscoveryResults() {
       `Urheber: ${item.creator || "Nicht angegeben"}`, `Herkunftsland/Ort: ${item.country || "Nicht angegeben"}`,
       item.publishedAt ? `${item.publishedDateKind || "Upload-Datum"}: ${item.publishedAt}` : "Datum unbekannt · nicht als aktueller Upload gewertet",
       item.workDate ? `Werkdatum laut Internet Archive: ${item.workDate}` : "",
-      `Sprache: ${item.language || "Nicht angegeben"}`, `Quelle: ${item.provider === "internet-archive" ? "Internet Archive" : item.provider === "prelinger" ? "Prelinger Archives · Internet Archive" : item.provider === "blender-open-movies" ? "Blender Open Movies" : item.provider === "nasa" ? "NASA Image and Video Library" : item.provider === "ccc-media" ? "CCC media.ccc.de" : item.provider === "peertube" ? "PeerTube" : "Wikimedia Commons"} · ${item.pageId}`,
+      `Sprache: ${item.language || "Nicht angegeben"}`, `Quelle: ${item.provider === "internet-archive" ? "Internet Archive" : item.provider === "opensource-movies" ? "Open Source Movies · IA CC/PD" : item.provider === "fedflix" ? "FedFlix / NARA · Public Domain" : item.provider === "commons-cc" ? "Wikimedia Commons · CC-Filter" : item.provider === "prelinger" ? "Prelinger Archives · Internet Archive" : item.provider === "blender-open-movies" ? "Blender Open Movies" : item.provider === "nasa" ? "NASA Image and Video Library" : item.provider === "ccc-media" ? "CCC media.ccc.de" : item.provider === "peertube" ? "PeerTube" : "Wikimedia Commons"} · ${item.pageId}`,
       `Videoart: ${{ documentary: "Dokumentation", film: "Film", "music-video": "Musikvideo", reportage: "Reportage", lecture: "Vortrag", animation: "Animation", "live-recording": "Live-Mitschnitt", other: "Sonstiges", unknown: "Unbekannt" }[item.videoType || "unknown"] || "Unbekannt"}`,
       `Lizenz: ${item.licenseName}`, item.licenseUrl ? `Lizenzlink: ${item.licenseUrl}` : "Lizenzlink nicht angegeben",
       item.noDerivatives ? "CC BY-ND · keine bearbeitete Fassung verbreiten; Attribution und Lizenzlink erhalten" : "",
@@ -428,7 +438,7 @@ function renderCandidates() {
     const details = item.youtubeMetadata || {};
     const meta = document.createElement("p"); meta.className = "muted";
     meta.textContent = item.commonsPageId || item.archiveIdentifier || item.cccGuid || item.peerTubeUuid || item.blenderMovieId || item.nasaId
-      ? [item.nasaId ? "NASA Image and Video Library" : item.provider === "prelinger" ? "Prelinger Archives · Internet Archive" : item.blenderMovieId ? "Blender Open Movies" : item.archiveIdentifier ? "Internet Archive" : item.cccGuid ? "CCC media.ccc.de" : item.peerTubeUuid ? `PeerTube · ${new URL(item.peerTubeInstance).hostname}` : "Wikimedia Commons", item.genre, `Videoart: ${{ documentary: "Dokumentation", film: "Film", "music-video": "Musikvideo", reportage: "Reportage", lecture: "Vortrag", animation: "Animation", "live-recording": "Live-Mitschnitt", other: "Sonstiges", unknown: "Unbekannt" }[item.videoType || "unknown"] || "Unbekannt"}`, item.publishedAt ? `${item.publishedDateKind || "Upload-Datum"}: ${item.publishedAt}` : "Datum unbekannt · nicht als aktueller Upload gewertet", item.workDate ? `Werkdatum laut Internet Archive: ${item.workDate}` : "", `Urheber: ${item.creator || "nicht angegeben"}`, `Herkunftsland/Ort: ${item.country || "nicht angegeben"}`, `Sprache: ${item.descriptionLanguage || "nicht angegeben"}`, `Lizenz: ${item.licenseName || "nicht erkannt"}`, item.licenseUrl ? `Lizenzlink: ${item.licenseUrl}` : "Lizenzlink fehlt · bei CCC direkt im Video oder beim Veranstalter nachsehen", item.sourceLicenseLabel ? `API-Lizenzfeld: ${item.sourceLicenseLabel}` : "", item.usageTerms || "", `Attribution: ${item.attribution || item.credit || "nicht angegeben"}`, "Direktstream · kein Videodownload", formatBytes(item.size || item.originalSize), formatDuration(item.technicalMetadata?.durationSeconds ?? item.browserTechnicalMetadata?.durationSeconds ?? item.durationSeconds), item.browserTechnicalMetadata ? `${item.browserTechnicalMetadata.width}×${item.browserTechnicalMetadata.height} · Browserprüfung` : item.directSources?.length ? `${item.directSources.length} HTTPS-Qualitätsstufe(n)` : "Technik noch nicht geprüft", item.blockedReason].filter(Boolean).join(" · ")
+      ? [item.nasaId ? "NASA Image and Video Library" : item.provider === "prelinger" ? "Prelinger Archives · Internet Archive" : item.provider === "opensource-movies" ? "Open Source Movies · IA CC/PD" : item.provider === "fedflix" ? "FedFlix / NARA · IA PD" : item.provider === "commons-cc" ? "Wikimedia Commons · CC-Filter" : item.blenderMovieId ? "Blender Open Movies" : item.archiveIdentifier ? "Internet Archive" : item.cccGuid ? "CCC media.ccc.de" : item.peerTubeUuid ? `PeerTube · ${new URL(item.peerTubeInstance).hostname}` : "Wikimedia Commons", item.genre, `Videoart: ${{ documentary: "Dokumentation", film: "Film", "music-video": "Musikvideo", reportage: "Reportage", lecture: "Vortrag", animation: "Animation", "live-recording": "Live-Mitschnitt", other: "Sonstiges", unknown: "Unbekannt" }[item.videoType || "unknown"] || "Unbekannt"}`, item.publishedAt ? `${item.publishedDateKind || "Upload-Datum"}: ${item.publishedAt}` : "Datum unbekannt · nicht als aktueller Upload gewertet", item.workDate ? `Werkdatum laut Internet Archive: ${item.workDate}` : "", `Urheber: ${item.creator || "nicht angegeben"}`, `Herkunftsland/Ort: ${item.country || "nicht angegeben"}`, `Sprache: ${item.descriptionLanguage || "nicht angegeben"}`, `Lizenz: ${item.licenseName || "nicht erkannt"}`, item.licenseUrl ? `Lizenzlink: ${item.licenseUrl}` : "Lizenzlink fehlt · bei CCC direkt im Video oder beim Veranstalter nachsehen", item.sourceLicenseLabel ? `API-Lizenzfeld: ${item.sourceLicenseLabel}` : "", item.usageTerms || "", `Attribution: ${item.attribution || item.credit || "nicht angegeben"}`, "Direktstream · kein Videodownload", formatBytes(item.size || item.originalSize), formatDuration(item.technicalMetadata?.durationSeconds ?? item.browserTechnicalMetadata?.durationSeconds ?? item.durationSeconds), item.browserTechnicalMetadata ? `${item.browserTechnicalMetadata.width}×${item.browserTechnicalMetadata.height} · Browserprüfung` : item.directSources?.length ? `${item.directSources.length} HTTPS-Qualitätsstufe(n)` : "Technik noch nicht geprüft", item.blockedReason].filter(Boolean).join(" · ")
       : [item.channel || "Kanal unbekannt", item.genre || "Thema unbekannt", item.discoverySource || "Quelle unbekannt", item.discoveryQuery ? "Suche: " + item.discoveryQuery : "", "ID " + item.youtubeId, "Aufrufe " + (details.views ?? "unbekannt"), "Länge " + (details.durationMinutes == null ? "unbekannt" : details.durationMinutes + " Min.")].filter(Boolean).join(" · ");
     card.append(heading, meta);
     const safety = item.contentSafety || assessMetadataFallback(item);
@@ -516,7 +526,8 @@ function renderCandidates() {
         if (item.provider === "peertube" && item.peerTubeUuid && item.peerTubeInstance) {
           try {
             const instance = new URL(item.peerTubeInstance);
-            if (instance.protocol !== "https:" || !["framatube.org", "tilvids.com", "peertube.tv"].includes(instance.hostname) || instance.port || instance.username || instance.password) throw new Error("PeerTube-Instanz ist nicht freigegeben.");
+            const allowedHosts = PEERTUBE_INSTANCES.map(entry => new URL(entry).hostname);
+            if (instance.protocol !== "https:" || !allowedHosts.includes(instance.hostname) || instance.port || instance.username || instance.password) throw new Error("PeerTube-Instanz ist nicht freigegeben.");
             const frame = document.createElement("iframe"); frame.className = "review-video peertube-review-frame";
             frame.title = `PeerTube-Vorschau zur Inhaltsprüfung: ${item.title}`;
             frame.allow = "autoplay; fullscreen; picture-in-picture"; frame.allowFullscreen = true; frame.referrerPolicy = "strict-origin-when-cross-origin";
@@ -961,7 +972,8 @@ player.addEventListener("error", async () => {
 player.addEventListener("play", () => { screen.classList.add("playing"); });
 
 
-let ACTIVE_DISCOVERY_SOURCES = ["commons", "internet-archive", "nasa", "ccc-media", "peertube"];
+let ACTIVE_DISCOVERY_SOURCES = ["commons", "commons-cc", "internet-archive", "opensource-movies", "fedflix", "nasa", "prelinger", "ccc-media", "blender-open-movies", "peertube"];
+const CC_RESTREAM_PROVIDERS = ["commons-cc", "opensource-movies", "fedflix", "prelinger", "blender-open-movies", "peertube", "ccc-media"];
 function selectedDiscoverySources() {
   return [...document.querySelectorAll(".discovery-source:checked")].map(input => input.value).filter(source => ACTIVE_DISCOVERY_SOURCES.includes(source));
 }
@@ -989,8 +1001,8 @@ async function requestDiscovery(query, limit, passes, sources = selectedDiscover
       if (index) await new Promise(resolve => setTimeout(resolve, 2_100));
       const provider = sources[index];
       try {
-        const boundedLimit = ["internet-archive", "prelinger", "blender-open-movies", "nasa", "ccc-media"].includes(provider) ? Math.min(10, limit) : limit;
-        const found = await requestDiscovery(query, boundedLimit, ["internet-archive", "prelinger", "blender-open-movies", "nasa", "ccc-media", "peertube"].includes(provider) ? 1 : passes, provider, videoTypeFilter, page, applyUploadWindow);
+        const boundedLimit = ["internet-archive", "opensource-movies", "fedflix", "prelinger", "blender-open-movies", "nasa", "ccc-media"].includes(provider) ? Math.min(10, limit) : limit;
+        const found = await requestDiscovery(query, boundedLimit, ["internet-archive", "opensource-movies", "fedflix", "prelinger", "blender-open-movies", "nasa", "ccc-media", "peertube"].includes(provider) ? 1 : passes, provider, videoTypeFilter, page, applyUploadWindow);
         results.push(...found.results);
       } catch (error) { errors.push(`${provider}: ${error.message}`); }
     }
@@ -1016,7 +1028,7 @@ async function requestDiscovery(query, limit, passes, sources = selectedDiscover
       duplicateCount: results.length - deduplicated.length, diversityRejected: diverse.rejected.clusterCap + diverse.rejected.regionCap };
   }
   const source = sources;
-  if (["internet-archive", "prelinger", "blender-open-movies", "nasa", "ccc-media"].includes(source)) { limit = Math.min(10, limit); passes = 1; }
+  if (["internet-archive", "opensource-movies", "fedflix", "prelinger", "blender-open-movies", "nasa", "ccc-media"].includes(source)) { limit = Math.min(10, limit); passes = 1; }
   const response = await fetch("/api/discover", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, limit, passes, page, source, videoType: videoTypeFilter, ...(applyUploadWindow ? uploadDateRange() : { publishedFrom: "", publishedTo: "" }) }) });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "Discovery fehlgeschlagen.");
@@ -1036,6 +1048,25 @@ async function requestDiscovery(query, limit, passes, sources = selectedDiscover
   return result;
 }
 
+$("#toggle-manual-discovery")?.addEventListener("click", () => {
+  const form = $("#discovery-form");
+  const toggle = $("#toggle-manual-discovery");
+  if (!form || !toggle) return;
+  form.hidden = !form.hidden;
+  toggle.setAttribute("aria-expanded", String(!form.hidden));
+  if (!form.hidden) $("#discovery-query")?.focus();
+});
+
+$("#select-cc-sources")?.addEventListener("click", () => {
+  document.querySelectorAll(".discovery-source").forEach(input => { input.checked = CC_RESTREAM_PROVIDERS.includes(input.value); });
+  document.querySelector(".discovery-source")?.dispatchEvent(new Event("change"));
+});
+
+$("#select-all-sources")?.addEventListener("click", () => {
+  document.querySelectorAll(".discovery-source").forEach(input => { input.checked = true; });
+  document.querySelector(".discovery-source")?.dispatchEvent(new Event("change"));
+});
+
 $("#discovery-form").addEventListener("submit", async event => {
   event.preventDefault();
   const button = $("#discovery-button"); const message = $("#discovery-message");
@@ -1043,7 +1074,7 @@ $("#discovery-form").addEventListener("submit", async event => {
   let limit = Number($("#discovery-limit").value);
   let passes = Number($("#discovery-passes").value);
   if (!sources.length) { message.textContent = "Wähle mindestens eine aktive Quelle aus."; message.classList.add("error"); return; }
-  if (sources.length === 1 && ["internet-archive", "prelinger", "blender-open-movies", "nasa", "ccc-media"].includes(sources[0])) { limit = Math.min(10, limit); passes = 1; $("#discovery-limit").value = String(limit); $("#discovery-passes").value = "1"; }
+  if (sources.length === 1 && ["internet-archive", "opensource-movies", "fedflix", "prelinger", "blender-open-movies", "nasa", "ccc-media"].includes(sources[0])) { limit = Math.min(10, limit); passes = 1; $("#discovery-limit").value = String(limit); $("#discovery-passes").value = "1"; }
   state.searchSessionId = crypto.randomUUID(); state.discoveryResults = []; state.discoverySelected.clear(); renderDiscoveryResults();
   button.disabled = true; message.classList.remove("error"); message.textContent = `Suche bei ${sources.length} aktiver Quelle(n) · Adapter nacheinander, mit Suchpause …`;
   try {
@@ -1061,8 +1092,8 @@ $("#discovery-form").addEventListener("submit", async event => {
 
 document.querySelectorAll(".discovery-source").forEach(input => input.addEventListener("change", () => {
   const sources = selectedDiscoverySources();
-  $("#source-limit-note").textContent = sources.length > 1 ? "Aktivierte Adapter nacheinander, mit Suchpause" : sources[0] === "internet-archive" ? "Internet Archive: begrenzte Seitensuche, Auffüllen nach Laufzeit/Format" : sources[0] === "prelinger" ? "Prelinger: eigene Sammlungssuche · Rechtebestätigung pro Film, Link optional" : sources[0] === "blender-open-movies" ? "Blender Open Movies: 3 offizielle Filme · unter 20 Minuten, Ausnahme nötig" : sources[0] === "nasa" ? "NASA: höchstens 10 Treffer · Quelle und Rechte für jedes Asset prüfen, Link optional" : sources[0] === "ccc-media" ? "CCC: mehrseitige Suche · Rechte für das Video prüfen, Link optional" : sources[0] === "peertube" ? "PeerTube-Pilot: 3 geprüfte Instanzen · API-Lizenzfilter und Laufzeit" : sources[0] === "commons" ? "Commons: begrenzte Seitensuche · Auffüllen nach Laufzeit/Format" : "Mindestens eine aktive Quelle auswählen";
-  const archiveOnly = sources.length === 1 && ["internet-archive", "prelinger", "blender-open-movies", "ccc-media"].includes(sources[0]);
+  $("#source-limit-note").textContent = sources.length > 1 ? "Aktivierte Adapter nacheinander, mit Suchpause" : sources[0] === "internet-archive" ? "Internet Archive: begrenzte Seitensuche, Auffüllen nach Laufzeit/Format" : sources[0] === "opensource-movies" ? "Open Source Movies: CC/PD-Sammlung · Rechte pro Film prüfen" : sources[0] === "fedflix" ? "FedFlix / NARA: US-Public-Domain-Sammlung · Rechte/Drittmaterial prüfen" : sources[0] === "commons-cc" ? "Wikimedia Commons CC-Filter: nur CC BY, CC BY-SA & CC0 (ohne NC)" : sources[0] === "prelinger" ? "Prelinger: eigene Sammlungssuche · Rechtebestätigung pro Film, Link optional" : sources[0] === "blender-open-movies" ? "Blender Open Movies: 3 offizielle Filme · unter 20 Minuten, Ausnahme nötig" : sources[0] === "nasa" ? "NASA: höchstens 10 Treffer · Quelle und Rechte für jedes Asset prüfen, Link optional" : sources[0] === "ccc-media" ? "CCC: mehrseitige Suche · Rechte für das Video prüfen, Link optional" : sources[0] === "peertube" ? `PeerTube CC-Netzwerk: ${PEERTUBE_INSTANCES.length} Instanzen · CC BY/SA/CC0 (ohne NC)` : sources[0] === "commons" ? "Commons: begrenzte Seitensuche · Auffüllen nach Laufzeit/Format" : "Mindestens eine aktive Quelle auswählen";
+  const archiveOnly = sources.length === 1 && ["internet-archive", "opensource-movies", "fedflix", "prelinger", "blender-open-movies", "ccc-media"].includes(sources[0]);
   for (const option of $("#discovery-limit").options) option.disabled = archiveOnly && Number(option.value) > 10;
   for (const option of $("#discovery-passes").options) option.disabled = archiveOnly && option.value !== "1";
   if (archiveOnly) { $("#discovery-limit").value = "10"; $("#discovery-passes").value = "1"; }
@@ -1118,7 +1149,7 @@ async function runChaosBatch() {
       const dateModeLabel = $("#discovery-mode").value === "new-content" ? "Neuer Content für Night-TV · unabhängig vom Uploadalter" : `Neue Uploads · ${$("#upload-window").selectedOptions[0]?.textContent || "30 Tage"}`;
       const batchDiagnostic = { topic: batch.topic, query: batch.query, source: batch.source, page: batch.page || 1, tier: batch.tier, tierLabel: batch.tierLabel, dateMode: dateModeLabel, received: 0, apiPages: 0, qualifiedBeforeDate: 0, relevant: 0, staged: 0, rejectedIrrelevant: 0, clusterCap: 0, regionCap: 0, unknownDate: 0, unknownDuration: 0, outsideDuration: 0, unsafeMetadata: 0, unsupportedFormat: 0, missingLicenseSignal: 0, duplicate: 0, error: "" };
       try {
-        const result = await requestDiscovery(batch.query, ["internet-archive", "nasa", "ccc-media"].includes(batch.source) ? 10 : 25, batch.source === "commons" ? 4 : 1, batch.source, batch.videoType, batch.page || 1, false);
+        const result = await requestDiscovery(batch.query, ["internet-archive", "opensource-movies", "fedflix", "prelinger", "blender-open-movies", "nasa", "ccc-media"].includes(batch.source) ? 10 : 25, ["commons", "commons-cc"].includes(batch.source) ? 4 : 1, batch.source, batch.videoType, batch.page || 1, false);
         batchDiagnostic.received = Number(result.funnel?.raw ?? result.found ?? result.results.length);
         batchDiagnostic.apiPages = Number(result.funnel?.pages) || 0;
         batchDiagnostic.qualifiedBeforeDate = Number(result.funnel?.runtimeAndFormatQualified ?? result.funnel?.durationFormatQualified) || 0;
@@ -1258,7 +1289,7 @@ async function initialize() {
     const discovery = await response.json();
     if (!response.ok) throw new Error(discovery.error || "Quellenstatus konnte nicht geladen werden.");
     ACTIVE_DISCOVERY_SOURCES = discovery.sources.map(source => source.provider);
-    const names = discovery.sources.map(source => source.provider === "nasa" ? `${source.name} (Vorschau je Treffer; Rechteprüfung je Asset)` : source.discoveryOnly ? `${source.name} (Discovery-only, Ausstrahlung gesperrt)` : source.provider === "ccc-media" ? `${source.name} (Lizenz je Video nachweisen)` : source.provider === "peertube" ? `${source.name} (API-Pilot, Rechte ungeprüft)` : source.name).join(" · ") || "keine";
+    const names = discovery.sources.map(source => source.provider === "nasa" ? `${source.name} (Vorschau je Treffer; Rechteprüfung je Asset)` : source.discoveryOnly ? `${source.name} (Discovery-only, Ausstrahlung gesperrt)` : source.provider === "ccc-media" ? `${source.name} (Lizenz je Video nachweisen)` : source.provider === "peertube" ? `${source.name} (CC-Adapter, Rechte einzeln prüfen)` : source.name).join(" · ") || "keine";
     $("#discovery-source-status").textContent = `${discovery.verifiedSourceCount} funktionale Suchadapter im Night-TV-Prüfworkflow: ${names}. ${discovery.cataloguedLeads} weitere Katalogeinträge sind ungeprüfte Leads.`;
   } catch (error) { $("#discovery-source-status").textContent = `Quellenstatus nicht verfügbar: ${error.message}.` ; }
   if (state.chaosActive && (state.chaosPlanIndex >= state.chaosPlan.length || state.chaosQualified.size >= 50)) {
