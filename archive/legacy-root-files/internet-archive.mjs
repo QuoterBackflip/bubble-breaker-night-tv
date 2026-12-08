@@ -1,0 +1,137 @@
+import { assessSafeStreamMetadata } from "./safe-stream-filter.mjs";
+
+const SEARCH_API = "https://archive.org/advancedsearch.php";
+const METADATA_API = "https://archive.org/metadata/";
+const MAX_RESULTS = 10;
+const VIDEO_EXTENSIONS = new Set([".mp4", ".webm", ".ogv", ".m4v"]);
+
+function plain(value, max = 1200) {
+  return String(value ?? "").replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+function licenseFromUrl(value) {
+  let url;
+  try { url = new URL(value); } catch { return { name: "", id: "", eligible: false }; }
+  const path = url.pathname.toLowerCase().replace(/\/$/, "");
+  if (url.hostname === "creativecommons.org" && path === "/publicdomain/zero/1.0") return { name: "CC0 1.0", id: "CC0 1.0", eligible: true };
+  if (url.hostname === "creativecommons.org" && path === "/licenses/publicdomain") return { name: "Public Domain (Internet Archive declaration)", id: "Public Domain (IA declaration)", eligible: true };
+  const match = url.hostname === "creativecommons.org" && path.match(/^\/licenses\/(by|by-sa)\/(3\.0|4\.0)(?:\/deed(?:\.[a-z-]+)?)?$/);
+  if (match) return { name: `CC ${match[1] === "by-sa" ? "BY-SA" : "BY"} ${match[2]}`, id: `CC ${match[1] === "by-sa" ? "BY-SA" : "BY"} ${match[2]}`, eligible: true };
+  return { name: "", id: "", eligible: false };
+}
+
+export function isSafeInternetArchiveMediaUrl(value) {
+  try {
+    const url = new URL(value);
+    const parts = url.pathname.split("/").filter(Boolean);
+    return url.protocol === "https:" && url.hostname === "archive.org" && !url.username && !url.password && !url.port &&
+      parts.length === 3 && parts[0] === "download" && /^[A-Za-z0-9._-]{1,120}$/.test(parts[1]) &&
+      VIDEO_EXTENSIONS.has((parts[2].match(/\.[^.]+$/)?.[0] || "").toLowerCase());
+  } catch { return false; }
+}
+
+export function isSafeInternetArchiveCaptionUrl(value, identifier) {
+  try {
+    const url = new URL(value);
+    const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    return url.protocol === "https:" && url.hostname === "archive.org" && !url.username && !url.password && !url.port &&
+      parts.length === 3 && parts[0] === "download" && parts[1] === identifier &&
+      /^[A-Za-z0-9._-]{1,120}$/.test(parts[1]) && /\.(?:srt|vtt)$/i.test(parts[2]) &&
+      !/[\\/]/.test(parts[2]) && !url.search && !url.hash;
+  } catch { return false; }
+}
+
+function estimateBitrate(file, durationSeconds) {
+  const size = Number(file?.size);
+  return size > 0 && durationSeconds > 0 ? size * 8 / durationSeconds : null;
+}
+
+function normalizeArchiveItem(searchDoc, metadata) {
+  const identifier = String(searchDoc?.identifier || "");
+  if (!/^[A-Za-z0-9._-]{1,120}$/.test(identifier)) return null;
+  const files = (Array.isArray(metadata?.files) ? metadata.files : []).filter(file => {
+    const name = String(file?.name || "");
+    const ext = (name.match(/\.[^.]+$/)?.[0] || "").toLowerCase();
+    return VIDEO_EXTENSIONS.has(ext) && Number(file?.length) >= 1200 && Number(file?.length) <= 9000 &&
+      !/thumb|sample|preview|low\s*res/i.test(name);
+  }).map(file => {
+    const durationSeconds = Number(file.length);
+    const url = `https://archive.org/download/${encodeURIComponent(identifier)}/${String(file.name).split("/").map(encodeURIComponent).join("/")}`;
+    return { url, name: plain(file.name, 180), type: String(file.format || "").toLowerCase(), durationSeconds,
+      bitrate: estimateBitrate(file, durationSeconds), size: Number(file.size) || null, sha1: String(file.sha1 || "") };
+  }).filter(source => isSafeInternetArchiveMediaUrl(source.url));
+  if (!files.length) return null;
+  files.sort((a, b) => (a.type.includes("h.264") || a.name.toLowerCase().endsWith(".mp4") ? -1 : 1) -
+    (b.type.includes("h.264") || b.name.toLowerCase().endsWith(".mp4") ? -1 : 1) || (a.bitrate ?? Infinity) - (b.bitrate ?? Infinity));
+  const primary = files[0];
+  const captions = (Array.isArray(metadata?.files) ? metadata.files : []).map(file => {
+    const name = String(file?.name || "");
+    const languageMatch = name.match(/(?:^|[._-])(en|eng|english|de|deu|ger|german|deutsch|fr|fra|fre|french|es|spa|spanish|it|ita|italian|pt|por|portuguese|ja|jpn|japanese|ko|kor|korean|zh|zho|chi|chinese)(?=$|[._-])/i);
+    const format = (name.match(/\.[^.]+$/)?.[0] || "").toLowerCase();
+    if (!languageMatch || ![".srt", ".vtt"].includes(format) || !/(?:sub|caption|subtitle|\.(?:en|eng|english|de|deu|ger|german|deutsch|fr|fra|fre|french|es|spa|spanish|it|ita|italian|pt|por|portuguese|ja|jpn|japanese|ko|kor|korean|zh|zho|chi|chinese)\.)/i.test(name)) return null;
+    const url = `https://archive.org/download/${encodeURIComponent(identifier)}/${name.split("/").map(encodeURIComponent).join("/")}`;
+    const languageAliases = { en: "en", eng: "en", english: "en", de: "de", deu: "de", ger: "de", german: "de", deutsch: "de", fr: "fr", fra: "fr", fre: "fr", french: "fr", es: "es", spa: "es", spanish: "es", it: "it", ita: "it", italian: "it", pt: "pt", por: "pt", portuguese: "pt", ja: "ja", jpn: "ja", japanese: "ja", ko: "ko", kor: "ko", korean: "ko", zh: "zh", zho: "zh", chi: "zh", chinese: "zh" };
+    const alias = languageMatch[1].toLowerCase();
+    return isSafeInternetArchiveCaptionUrl(url, identifier) ? { url, name: plain(name, 180), format, language: languageAliases[alias] || "unknown" } : null;
+  }).filter(Boolean).sort((a, b) => Number(b.language === "en") - Number(a.language === "en")).slice(0, 8);
+  const licenseUrl = plain(metadata?.metadata?.licenseurl || searchDoc?.licenseurl, 500);
+  const license = licenseFromUrl(licenseUrl);
+  const title = plain(metadata?.metadata?.title || searchDoc?.title || identifier, 180);
+  const description = plain(metadata?.metadata?.description, 1200);
+  const creator = plain(metadata?.metadata?.creator, 300);
+  const publicationDate = plain(metadata?.metadata?.date || searchDoc?.date, 80);
+  const archivePublishedAt = plain(searchDoc?.publicdate, 80);
+  const collection = (Array.isArray(metadata?.metadata?.collection) ? metadata.metadata.collection : [metadata?.metadata?.collection]).map(value => plain(value, 100)).filter(Boolean).slice(0, 12);
+  const subjects = (Array.isArray(metadata?.metadata?.subject) ? metadata.metadata.subject : [metadata?.metadata?.subject]).map(value => plain(value, 100)).filter(Boolean).slice(0, 24);
+  const contentSafety = assessSafeStreamMetadata({ title, description, categories: [...collection, ...subjects] });
+  const directSources = files.map(file => ({ url: file.url, name: file.name, label: file.name, type: file.type, bitrate: file.bitrate, size: file.size, durationSeconds: file.durationSeconds, sha1: file.sha1 }));
+  const selected = directSources.filter(source => source.bitrate > 0 && source.bitrate <= 5_000_000)
+    .sort((a, b) => a.bitrate - b.bitrate)[0] || directSources[0];
+  return {
+    provider: "internet-archive", pageId: `ia:${identifier}`, archiveIdentifier: identifier, title,
+    pageUrl: `https://archive.org/details/${encodeURIComponent(identifier)}`, fileUrl: primary.url,
+    directSources, selectedDirectSourceUrl: selected.url, durationSeconds: primary.durationSeconds,
+    captions, englishCaptions: captions.filter(caption => caption.language === "en"), germanCaptions: captions.filter(caption => caption.language === "de"),
+    size: primary.size, sha1: primary.sha1, mime: primary.name.toLowerCase().endsWith(".webm") ? "video/webm" : primary.name.toLowerCase().endsWith(".ogv") ? "video/ogg" : "video/mp4",
+    creator, description, categories: [...collection, ...subjects], country: plain(metadata?.metadata?.location || metadata?.metadata?.coverage, 160),
+    language: plain(metadata?.metadata?.language, 80), licenseName: license.name || plain(metadata?.metadata?.licenseurl, 180) || "Keine maschinenlesbare Freigabe",
+    publishedAt: archivePublishedAt, publishedDateKind: archivePublishedAt ? "Upload auf archive.org" : "Datum unbekannt",
+    archivePublishedAt, workDate: publicationDate,
+    licenseId: license.id, licenseUrl, rightsSignalEligible: license.eligible, technicallyEligible: true,
+    attribution: creator ? `${creator} · ${title}` : title, contentSafety,
+    usageTerms: "Die Internet-Archive-Angabe ist nur ein Suchsignal. Drittmaterial, Rechtekette und Twitch-/Kick-Weiterübertragung separat prüfen.",
+    sources: directSources
+  };
+}
+
+export async function searchInternetArchive(query, fetchImpl = fetch, options = {}) {
+  const term = plain(query, 320);
+  if (!term) throw new Error("Gib einen Suchbegriff ein.");
+  const limit = Math.min(MAX_RESULTS, Math.max(1, Math.floor(Number(options.limit) || 10)));
+  const page = Math.min(20, Math.max(1, Math.floor(Number(options.page) || 1)));
+  const params = new URLSearchParams({ q: `mediatype:movies AND ${term}`, output: "json", rows: String(limit), page: String(page), "sort[]": "publicdate desc" });
+  for (const field of ["identifier", "title", "creator", "licenseurl", "collection", "date", "publicdate"]) params.append("fl[]", field);
+  const response = await fetchImpl(`${SEARCH_API}?${params}`, { headers: { "User-Agent": "EgoPlaceboBubbleBreaker/0.3 (local video discovery)", Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
+  if (!response.ok) throw new Error(`Internet Archive antwortete mit HTTP ${response.status}.`);
+  const data = await response.json();
+  const docs = Array.isArray(data?.response?.docs) ? data.response.docs : [];
+  const records = [];
+  const seenChecksums = new Set();
+  for (const doc of docs) {
+    const identifier = String(doc?.identifier || "");
+    if (!/^[A-Za-z0-9._-]{1,120}$/.test(identifier)) continue;
+    const metadataResponse = await fetchImpl(`${METADATA_API}${encodeURIComponent(identifier)}`, { headers: { "User-Agent": "EgoPlaceboBubbleBreaker/0.3 (local video discovery)", Accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+    if (!metadataResponse.ok) continue;
+    const record = normalizeArchiveItem(doc, await metadataResponse.json());
+    if (record && (!record.sha1 || !seenChecksums.has(record.sha1.toLowerCase()))) {
+      records.push(record);
+      if (record.sha1) seenChecksums.add(record.sha1.toLowerCase());
+    }
+    if (records.length >= limit) break;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  return records;
+}
+
+export const internetArchiveLimits = Object.freeze({ maxResults: MAX_RESULTS });

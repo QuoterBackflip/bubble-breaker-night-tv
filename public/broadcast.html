@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#08090d">
+  <title>Ego Placebo · Sendebild</title>
+  <link rel="stylesheet" href="/broadcast.css">
+</head>
+<body>
+  <main class="stage" aria-label="Sendebild">
+    <video id="player" playsinline autoplay preload="auto" aria-label="Aktueller Broadcast-Clip"></video>
+    <div id="broadcast-title" class="broadcast-title" aria-live="polite" hidden></div>
+    <button id="broadcast-skip" class="broadcast-skip" type="button" hidden>Clip überspringen</button>
+    <section id="standby" class="standby" aria-live="polite">
+      <div class="mark">EP</div>
+      <p class="eyebrow">EGO PLACEBO · BUBBLE BREAKER</p>
+      <h1 id="standby-title">Sendebereit</h1>
+      <p id="standby-copy">Warte auf einen freigegebenen Clip.</p>
+    </section>
+    <button id="audio-enable" type="button" hidden>Ton einschalten</button>
+    <div id="credit" class="credit" aria-live="polite"></div>
+    <div id="connection" class="connection" role="status">Verbinde mit lokalem Player …</div>
+    <div id="reconnect" class="reconnect" hidden>Verbindung wird wiederhergestellt …</div>
+  </main>
+  <script type="module" src="/broadcast.js?v=natural-end-transition-1"></script>
+</body>
+</html>

@@ -1,0 +1,159 @@
+import { assessSafeStreamMetadata } from "./safe-stream-filter.mjs";
+
+const API = "https://commons.wikimedia.org/w/api.php";
+const MAX_RESULTS = 25;
+const MAX_SEARCH_PASSES = 4;
+const ALLOWED_EXTENSIONS = new Set([".mp4", ".webm", ".ogv", ".ogg", ".m4v"]);
+
+function plain(value, max = 1000) {
+  return String(value ?? "").replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&")
+    .replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+function prop(metadata, key, max = 1000) { return plain(metadata?.[key]?.value ?? metadata?.[key], max); }
+
+function durationSeconds(info, metadata) {
+  const raw = info?.duration ?? info?.metadata?.find?.(entry => /duration|playtime_seconds/i.test(entry.name || ""))?.value
+    ?? metadata?.Duration?.value ?? metadata?.Duration;
+  if (Number.isFinite(Number(raw)) && Number(raw) > 0) return Number(raw);
+  const text = String(raw || "").trim();
+  const seconds = text.match(/^(\d+(?:\.\d+)?)\s*(?:s|sec(?:onds?)?)$/i);
+  if (seconds) return Number(seconds[1]);
+  const iso = text.match(/^PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?$/i);
+  if (iso && iso.slice(1).some(Boolean)) return Number(iso[1] || 0) * 3600 + Number(iso[2] || 0) * 60 + Number(iso[3] || 0);
+  const match = text.match(/^(?:(\d+):)?(\d{1,2}):(\d{2})(?:\.(\d+))?$/);
+  if (!match) return null;
+  return Number(match[1] || 0) * 3600 + Number(match[2]) * 60 + Number(match[3]) + Number(`0.${match[4] || 0}`);
+}
+
+export function durationFitsDiscovery(seconds) {
+  return Number.isFinite(Number(seconds)) && Number(seconds) >= 20 * 60 && Number(seconds) <= 150 * 60;
+}
+
+export function normalizeCommonsPage(page) {
+  const info = page?.imageinfo?.[0];
+  const videoInfo = page?.videoinfo?.[0];
+  const metadata = info?.extmetadata || {};
+  const licenseName = prop(metadata, "LicenseShortName", 180);
+  const licenseUrl = prop(metadata, "LicenseUrl", 500);
+  const mime = String(info?.mime || "").toLowerCase();
+  const title = plain(page?.title?.replace(/^File:/, "") || "Unbenanntes Video", 180);
+  const description = prop(metadata, "ImageDescription", 1200);
+  const categories = (Array.isArray(page?.categories) ? page.categories : []).map(category => plain(category?.title?.replace(/^Category:/, ""), 120)).filter(Boolean).slice(0, 50);
+  const contentLabels = ["Restrictions", "ContentWarning", "ContentWarnings", "Rating", "Audience"].map(key => prop(metadata, key, 250)).filter(Boolean);
+  const extension = title.includes(".") ? `.${title.split(".").pop().toLowerCase()}` : "";
+  const bySa = licenseUrl.match(/creativecommons\.org\/licenses\/by-sa\/(3\.0|4\.0)/i);
+  const by = licenseUrl.match(/creativecommons\.org\/licenses\/by\/(3\.0|4\.0)/i);
+  const licenseId = bySa ? `CC BY-SA ${bySa[1]}`
+    : by ? `CC BY ${by[1]}`
+    : /creativecommons\.org\/publicdomain\/zero\/1\.0/i.test(licenseUrl) ? "CC0 1.0"
+    : /creativecommons\.org\/publicdomain\/mark\/1\.0/i.test(licenseUrl) || /public domain/i.test(licenseName) ? "Public domain (Commons declaration)" : "";
+  const fileUrl = info?.url || "";
+  const pageUrl = `https://commons.wikimedia.org/wiki/${encodeURIComponent(page?.title || "").replace(/%3A/gi, ":").replace(/%20/g, "_")}`;
+  return {
+    title, pageId: Number.isInteger(page?.pageid) ? page.pageid : null,
+    fileUrl, pageUrl, mime, extension, mediaType: info?.mediatype || videoInfo?.mediatype || "", size: Number(info?.size || videoInfo?.size) || null,
+    width: Number(info?.width || videoInfo?.width) || null, height: Number(info?.height || videoInfo?.height) || null,
+    durationSeconds: durationSeconds(videoInfo || info, metadata),
+    licenseName, licenseUrl, licenseId, creator: prop(metadata, "Artist", 500),
+    credit: prop(metadata, "Credit", 500), attribution: prop(metadata, "Attribution", 500),
+    usageTerms: prop(metadata, "UsageTerms", 700), description,
+    categories, contentLabels,
+    contentSafety: assessSafeStreamMetadata({ title, description, categories, contentLabels }),
+    country: prop(metadata, "Country", 160) || prop(metadata, "Location", 160),
+    descriptionLanguage: String(metadata?.ImageDescription?.language || metadata?.ImageDescription?.lang || "").slice(0, 35),
+    timestamp: info?.timestamp || "", sha1: info?.sha1 || "",
+    publishedAt: info?.timestamp || "", publishedDateKind: "Upload-/Dateiversionszeitpunkt bei Wikimedia Commons",
+    technicallyEligible: (mime.startsWith("video/") || (mime === "application/ogg" && extension === ".ogv")) && ALLOWED_EXTENSIONS.has(extension) && Boolean(fileUrl),
+    rightsSignalEligible: Boolean(licenseId)
+  };
+}
+
+export async function searchCommons(query, fetchImpl = fetch, options = {}) {
+  const term = String(query || "").trim().slice(0, 320);
+  if (!term) throw new Error("Gib einen Suchbegriff ein.");
+  const limit = Math.min(MAX_RESULTS, Math.max(1, Math.floor(Number(options.limit) || 10)));
+  const passes = Math.min(MAX_SEARCH_PASSES, Math.max(1, Math.floor(Number(options.passes) || 1)));
+  const records = new Map();
+  let offset = (Math.min(20, Math.max(1, Math.floor(Number(options.page) || 1))) - 1) * limit;
+  for (let pass = 0; pass < passes && records.size < limit * passes; pass += 1) {
+    const params = new URLSearchParams({ action: "query", format: "json", formatversion: "2", generator: "search",
+      gsrnamespace: "6", gsrsearch: `filetype:video ${term}`, gsrlimit: String(limit), ...(offset ? { gsroffset: String(offset) } : {}),
+      prop: "imageinfo|videoinfo|categories", viprop: "duration|size|mime", cllimit: "50", iiprop: "url|mime|size|width|height|metadata|extmetadata|sha1|timestamp|mediatype", iiextmetadatalanguage: "en", origin: "*" });
+    let response;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        response = await fetchImpl(`${API}?${params}`, { headers: { "User-Agent": "EgoPlaceboBubbleBreaker/0.2 (local media discovery; contact: local user)", Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
+        if (response.ok || (response.status !== 429 && response.status < 500)) break;
+      } catch (error) {
+        if (attempt === 2) throw error;
+      }
+      if (attempt < 2) await new Promise(resolve => setTimeout(resolve, Math.min(1500, 350 * (attempt + 1))));
+    }
+    if (!response?.ok) throw new Error(`Wikimedia Commons antwortete mit HTTP ${response?.status || "unbekannt"}.`);
+    const data = await response.json();
+    for (const record of (data?.query?.pages || []).map(normalizeCommonsPage)) {
+      if (record.pageId && !records.has(String(record.pageId))) records.set(String(record.pageId), record);
+    }
+    const nextOffset = Number(data?.continue?.gsroffset);
+    if (!Number.isFinite(nextOffset) || nextOffset <= offset) break;
+    offset = nextOffset;
+    if (pass + 1 < passes) await new Promise(resolve => setTimeout(resolve, 350));
+  }
+  return [...records.values()].sort((a, b) => Date.parse(b.timestamp || "") - Date.parse(a.timestamp || "")).slice(0, limit * passes);
+}
+
+function sourceBitrate(source, durationSeconds, originalSize, isOriginal = false) {
+  const fromKey = String(source?.transcodekey || source?.key || "").match(/(?:^|[_-])(\d{2,5})kbs(?:\.|$)/i);
+  if (fromKey) return Number(fromKey[1]) * 1000;
+  const fromMetadata = Number(source?.bitrate || source?.bandwidth || 0);
+  if (fromMetadata > 0) return fromMetadata;
+  if (isOriginal && Number.isFinite(durationSeconds) && durationSeconds > 0 && Number.isFinite(Number(originalSize)) && Number(originalSize) > 0) {
+    return Number(originalSize) * 8 / durationSeconds;
+  }
+  return null;
+}
+
+export function normalizeCommonsSources(page, record) {
+  const video = page?.videoinfo?.[0] || page?.imageinfo?.[0] || {};
+  const variants = Array.isArray(video.derivatives) ? video.derivatives : Array.isArray(video.sources) ? video.sources : [];
+  const sources = variants.map(source => ({
+    url: source.src || source.url || source.url_original || "",
+    type: String(source.type || source.mime || "").toLowerCase(),
+    label: source.transcodekey || source.name || source.label || "Commons-Transcode",
+    width: Number(source.width) || null,
+    height: Number(source.height) || null,
+    bitrate: sourceBitrate(source, record.durationSeconds, record.size),
+    isOriginal: false
+  })).filter(source => isSafeDirectMediaUrl(source.url));
+  sources.push({ url: record.fileUrl, type: record.mime, label: "Original", width: record.width, height: record.height,
+    bitrate: sourceBitrate({}, record.durationSeconds, record.size, true), isOriginal: true });
+  const unique = [...new Map(sources.map(source => [source.url, source])).values()];
+  return unique.sort((a, b) => {
+    if (a.isOriginal !== b.isOriginal) return a.isOriginal ? 1 : -1;
+    if (a.bitrate != null && b.bitrate != null) return a.bitrate - b.bitrate;
+    if (a.bitrate != null) return -1;
+    if (b.bitrate != null) return 1;
+    return (a.width || 10_000) * (a.height || 10_000) - (b.width || 10_000) * (b.height || 10_000);
+  });
+}
+
+export function isSafeDirectMediaUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname === "upload.wikimedia.org" && !url.username && !url.password && !url.port &&
+      /\.(?:mp4|webm|ogv|ogg|m4v)$/i.test(url.pathname);
+  } catch { return false; }
+}
+
+export async function fetchCommonsSources(record, fetchImpl = fetch) {
+  if (!record?.pageId || !record.technicallyEligible || !isSafeDirectMediaUrl(record.fileUrl)) return [];
+  const params = new URLSearchParams({ action: "query", format: "json", formatversion: "2", pageids: String(record.pageId), prop: "videoinfo", viprop: "derivatives|size|mime" });
+  const response = await fetchImpl(`${API}?${params}`, { headers: { "User-Agent": "EgoPlaceboBubbleBreaker/0.3 (local direct video playback)", Accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+  if (!response.ok) throw new Error(`Commons-Qualitätsvarianten antworteten mit HTTP ${response.status}.`);
+  const data = await response.json();
+  const page = data?.query?.pages?.find?.(entry => Number(entry.pageid) === Number(record.pageId));
+  return normalizeCommonsSources(page, record);
+}
+
+export const commonsLimits = Object.freeze({ maxResults: MAX_RESULTS, maxSearchPasses: MAX_SEARCH_PASSES, maxStagedResults: 25 });

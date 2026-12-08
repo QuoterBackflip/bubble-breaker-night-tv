@@ -1,0 +1,24 @@
+# Local application state and dependencies
+data/
+node_modules/
+
+# Environment variables and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+
+# Generated output
+archive/legacy-root-files/source-catalog.json
+dist/
+build/
+coverage/
+.next/
+
+# OS and diagnostic files
+.DS_Store
+*.log
