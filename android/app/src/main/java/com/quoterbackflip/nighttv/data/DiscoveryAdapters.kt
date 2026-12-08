@@ -1,0 +1,288 @@
+package com.quoterbackflip.nighttv.data
+
+import com.quoterbackflip.nighttv.model.DirectSource
+import com.quoterbackflip.nighttv.model.DiscoveryHit
+import com.quoterbackflip.nighttv.model.ProviderId
+import com.quoterbackflip.nighttv.model.SourceFetchOutcome
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
+/** Android equivalents of the project's discovery adapters. Every result remains a blocked candidate. */
+class DiscoveryAdapters {
+    val surpriseTopics = listOf("space", "ocean", "nature", "history", "animation", "science", "documentary")
+
+    suspend fun searchProvider(provider: ProviderId, query: String, limit: Int = 6): SourceFetchOutcome = withContext(Dispatchers.IO) {
+        try {
+            val hits = when (provider) {
+                ProviderId.COMMONS -> searchCommons(query, limit)
+                ProviderId.INTERNET_ARCHIVE -> searchArchive(query, limit, prelinger = false)
+                ProviderId.PRELINGER -> searchArchive(query, limit, prelinger = true)
+                ProviderId.CCC_MEDIA -> searchCcc(query, limit)
+                ProviderId.BLENDER_OPEN_MOVIES -> searchBlender(limit)
+                ProviderId.PEERTUBE -> searchPeerTube(query, limit)
+                ProviderId.NASA -> searchNasa(query, limit)
+            }
+            SourceFetchOutcome(provider, true, hits, if (hits.isEmpty()) "Keine passenden Treffer gefunden." else "${hits.size} Treffer geladen.")
+        } catch (error: Exception) {
+            SourceFetchOutcome(provider, false, emptyList(), error.message ?: "Quelle momentan nicht erreichbar.")
+        }
+    }
+
+    private fun searchCommons(query: String, limit: Int): List<DiscoveryHit> {
+        val url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search" +
+            "&gsrnamespace=6&gsrsearch=${enc("filetype:video $query")}&gsrlimit=${limit.coerceIn(1, 10)}" +
+            "&prop=imageinfo%7Cvideoinfo&iiprop=url%7Cmime%7Csize%7Cwidth%7Cheight%7Cmetadata%7Cextmetadata%7Cmediatype&viprop=duration%7Csize%7Cmime&origin=*"
+        val pages = getJson(url).optJSONObject("query")?.optJSONArray("pages") ?: JSONArray()
+        return (0 until pages.length()).mapNotNull { i ->
+            val page = pages.optJSONObject(i) ?: return@mapNotNull null
+            val info = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: page.optJSONArray("videoinfo")?.optJSONObject(0) ?: return@mapNotNull null
+            val meta = info.optJSONObject("extmetadata") ?: JSONObject()
+            val metadata = info.optJSONObject("metadata") ?: JSONObject()
+            val title = clean(page.optString("title").removePrefix("File:"))
+            val direct = info.optString("url")
+            if (!RightsGate.isSafeMediaUrl(ProviderId.COMMONS, direct)) return@mapNotNull null
+            val duration = number(info.opt("duration")).toLong().takeIf { it > 0 } ?: parseDuration(meta.optJSONObject("Duration")?.optString("value") ?: "")
+            if (duration <= 0 || duration > 150 * 60) return@mapNotNull null
+            val licenseName = meta.value("LicenseShortName")
+            val licenseUrl = meta.value("LicenseUrl")
+            val licenseId = identifyLicense(licenseName, licenseUrl)
+            val size = number(info.opt("size")).toLong().takeIf { it > 0 }
+            val bitrate = size?.let { it * 8 / duration } ?: 0L
+            val fileSources = if (bitrate in 1..5_000_000) listOf(DirectSource(direct, "Original", bitrate, info.optInt("width"), info.optInt("height"))) else emptyList()
+            val wikiTitle = page.optString("title").replace(" ", "_")
+            DiscoveryHit(
+                externalKey = "commons:${page.optString("pageid")}", title = title, provider = ProviderId.COMMONS,
+                sourceLabel = "Wikimedia Commons", durationSeconds = duration,
+                originalPageUrl = "https://commons.wikimedia.org/wiki/${enc(wikiTitle)}", directMediaUrl = direct,
+                directSources = fileSources, licenseId = licenseId, licenseName = licenseName, licenseUrl = licenseUrl,
+                rightsEvidenceUrl = licenseUrl, rightsHolder = meta.value("Artist"),
+                description = meta.value("ImageDescription").ifBlank { metadata.optString("comment") },
+                noDerivatives = licenseId.contains("ND", true), hasClearLicenseSignal = licenseId.isNotBlank(),
+                videoType = "other", safeStreamWarning = "Commons-Metadaten sind nur ein Rechtehinweis; Musik, Drittmaterial und Weiterübertragung manuell prüfen."
+            )
+        }
+    }
+
+    private fun searchArchive(query: String, limit: Int, prelinger: Boolean): List<DiscoveryHit> {
+        val scope = if (prelinger) "collection:prelinger AND mediatype:movies AND $query" else "mediatype:movies AND $query"
+        val searchUrl = "https://archive.org/advancedsearch.php?q=${enc(scope)}&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=licenseurl&rows=${limit.coerceIn(1, 8)}&output=json"
+        val docs = getJson(searchUrl).optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
+        val results = mutableListOf<DiscoveryHit>()
+        for (i in 0 until docs.length()) {
+            val doc = docs.optJSONObject(i) ?: continue
+            val id = doc.optString("identifier")
+            if (!id.matches(Regex("[A-Za-z0-9._-]{1,120}"))) continue
+            val detail = runCatching { getJson("https://archive.org/metadata/${enc(id)}") }.getOrNull() ?: continue
+            val metadata = detail.optJSONObject("metadata") ?: JSONObject()
+            val collections = metadata.optJSONArray("collection")?.stringsOrSingle(metadata.optString("collection")) ?: emptyList()
+            if (prelinger && collections.none { it.equals("prelinger", true) }) continue
+            val files = detail.optJSONArray("files") ?: continue
+            val file = (0 until files.length()).mapNotNull { files.optJSONObject(it) }
+                .filter { f -> f.optString("name").substringAfterLast('.', "").lowercase() in setOf("mp4", "webm", "ogv", "m4v") }
+                .filter { f -> number(f.opt("length")) in 1200.0..9000.0 && number(f.opt("size")) > 0 }
+                .sortedBy { number(it.opt("size")) * 8.0 / number(it.opt("length")) }
+                .firstOrNull() ?: continue
+            val duration = number(file.opt("length")).toLong()
+            val filename = file.optString("name")
+            if (filename.contains('/') || filename.contains("..")) continue
+            val mediaUrl = "https://archive.org/download/${enc(id)}/${enc(filename)}"
+            if (!RightsGate.isSafeMediaUrl(if (prelinger) ProviderId.PRELINGER else ProviderId.INTERNET_ARCHIVE, mediaUrl)) continue
+            val bitrate = (number(file.opt("size")) * 8 / duration).toLong()
+            val sources = if (bitrate in 1..5_000_000) listOf(DirectSource(mediaUrl, filename, bitrate)) else emptyList()
+            val licenseUrl = clean(metadata.optString("licenseurl").ifBlank { doc.optString("licenseurl") })
+            val licenseName = identifyLicense(licenseUrl, licenseUrl)
+            if (licenseName.contains("NC", true)) continue
+            results += DiscoveryHit(
+                externalKey = "${if (prelinger) "prelinger" else "ia"}:$id", title = clean(metadata.optString("title").ifBlank { doc.optString("title", id) }),
+                provider = if (prelinger) ProviderId.PRELINGER else ProviderId.INTERNET_ARCHIVE,
+                sourceLabel = if (prelinger) "Prelinger Archives" else "Internet Archive", durationSeconds = duration,
+                originalPageUrl = "https://archive.org/details/${enc(id)}", directMediaUrl = mediaUrl,
+                directSources = sources, licenseId = licenseName, licenseName = licenseName.ifBlank { "Keine maschinenlesbare Freigabe" },
+                licenseUrl = licenseUrl, rightsEvidenceUrl = licenseUrl, rightsHolder = clean(metadata.optString("creator")),
+                description = clean(metadata.optString("description")), noDerivatives = licenseName.contains("ND", true),
+                hasClearLicenseSignal = licenseName.isNotBlank(), safeStreamWarning = "Internet-Archive-Lizenzangaben sind Suchhinweise; Rechtekette und Twitch-/Kick-Rechte gesondert prüfen."
+            )
+            if (results.size >= limit) break
+        }
+        return results
+    }
+
+    private fun searchCcc(query: String, limit: Int): List<DiscoveryHit> {
+        val response = getJson("https://api.media.ccc.de/public/events/search?q=${enc(query)}&page=1")
+        val events = response.optJSONArray("events") ?: JSONArray()
+        return (0 until events.length()).mapNotNull { i ->
+            var event = events.optJSONObject(i) ?: return@mapNotNull null
+            val detailUrl = event.optString("url")
+            if (detailUrl.startsWith("https://api.media.ccc.de/public/events/")) event = runCatching { getJson(detailUrl) }.getOrDefault(event)
+            val recordings = event.optJSONArray("recordings") ?: return@mapNotNull null
+            val recording = (0 until recordings.length()).mapNotNull { recordings.optJSONObject(it) }
+                .filter { it.optString("mime_type") == "video/mp4" && RightsGate.isSafeMediaUrl(ProviderId.CCC_MEDIA, it.optString("recording_url")) }
+                .maxByOrNull { it.optInt("width") } ?: return@mapNotNull null
+            val duration = number(recording.opt("length")).toLong()
+            if (duration !in 1200..9000) return@mapNotNull null
+            val guid = event.optString("guid").ifBlank { event.optString("slug") }
+            val media = recording.optString("recording_url")
+            DiscoveryHit(
+                externalKey = "ccc:$guid", title = clean(event.optString("title")).ifBlank { "CCC-Aufzeichnung" }, provider = ProviderId.CCC_MEDIA,
+                sourceLabel = "CCC media.ccc.de", durationSeconds = duration,
+                originalPageUrl = event.optString("frontend_link").ifBlank { "https://media.ccc.de/v/${enc(event.optString("slug"))}" },
+                directMediaUrl = media, directSources = listOf(DirectSource(media, "MP4", 0)),
+                licenseId = "", licenseName = "Lizenz im Video oder beim Veranstalter einzeln prüfen", licenseUrl = "",
+                rightsEvidenceUrl = "", rightsHolder = event.optString("persons"), description = clean(event.optString("description")),
+                noDerivatives = false, safeStreamWarning = "CCC nennt keine strukturierte Lizenz; Rechte müssen vor Freigabe manuell geklärt werden."
+            )
+        }.take(limit)
+    }
+
+    private fun searchBlender(limit: Int): List<DiscoveryHit> {
+        val films = listOf(
+            Triple("bf1f3fb5-b119-4f9f-9930-8e20e892b898", "Big Buck Bunny", "https://peach.blender.org/about/"),
+            Triple("0eb052d0-fd51-43e6-aa33-ecdbf77a5d40", "Sintel", "https://durian.blender.org/sharing/"),
+            Triple("8533ea43-4271-4a57-9694-e9d0b35e1aa1", "Tears of Steel", "https://mango.blender.org/about/")
+        )
+        return films.take(limit).mapNotNull { (uuid, expectedTitle, rightsUrl) ->
+            val search = getJson("https://video.blender.org/api/v1/search/videos?search=${enc(expectedTitle)}&count=10").optJSONArray("data") ?: return@mapNotNull null
+            val summary = (0 until search.length()).mapNotNull { search.optJSONObject(it) }.firstOrNull { it.optString("uuid").equals(uuid, true) } ?: return@mapNotNull null
+            val detail = getJson("https://video.blender.org/api/v1/videos/${enc(uuid)}")
+            val files = detail.optJSONArray("files") ?: return@mapNotNull null
+            val file = (0 until files.length()).mapNotNull { files.optJSONObject(it) }
+                .firstOrNull { RightsGate.isSafeMediaUrl(ProviderId.BLENDER_OPEN_MOVIES, it.optString("fileUrl").ifBlank { it.optString("fileDownloadUrl") }) }
+                ?: return@mapNotNull null
+            val media = file.optString("fileUrl").ifBlank { file.optString("fileDownloadUrl") }
+            val duration = number(detail.opt("duration")).toLong()
+            if (duration !in 300..9000) return@mapNotNull null
+            DiscoveryHit(
+                externalKey = "blender:$uuid", title = clean(detail.optString("name")).ifBlank { expectedTitle }, provider = ProviderId.BLENDER_OPEN_MOVIES,
+                sourceLabel = "Blender Open Movies", durationSeconds = duration,
+                originalPageUrl = "https://video.blender.org/videos/watch/$uuid", directMediaUrl = media,
+                directSources = listOf(DirectSource(media, "Blender MP4", 0)), licenseId = "CC BY 3.0", licenseName = "CC BY 3.0 (Filmseite)",
+                licenseUrl = rightsUrl, rightsEvidenceUrl = rightsUrl, rightsHolder = "Blender Foundation",
+                description = clean(detail.optString("description")), noDerivatives = false, hasClearLicenseSignal = true,
+                safeStreamWarning = "Abspann erhalten; Musik-, Drittmaterial- sowie Twitch-/Kick-Rechte zusätzlich prüfen."
+            )
+        }
+    }
+
+    private fun searchPeerTube(query: String, limit: Int): List<DiscoveryHit> {
+        val hosts = listOf("https://framatube.org", "https://tilvids.com", "https://peertube.tv")
+        val results = mutableListOf<DiscoveryHit>()
+        for (host in hosts) {
+            if (results.size >= limit) break
+            val search = runCatching { getJson("$host/api/v1/search/videos?search=${enc(query)}&count=${limit.coerceIn(1, 10)}&durationMin=1200&durationMax=9000&nsfw=false") }.getOrNull() ?: continue
+            val videos = search.optJSONArray("data") ?: continue
+            for (i in 0 until videos.length()) {
+                val summary = videos.optJSONObject(i) ?: continue
+                val uuid = summary.optString("uuid")
+                val duration = number(summary.opt("duration")).toLong()
+                if (!uuid.matches(Regex("[0-9a-fA-F-]{36}")) || duration !in 1200..9000 || summary.optBoolean("isLive")) continue
+                val detail = runCatching { getJson("$host/api/v1/videos/${enc(uuid)}") }.getOrNull() ?: continue
+                val files = detail.optJSONArray("files") ?: continue
+                val file = (0 until files.length()).mapNotNull { files.optJSONObject(it) }.firstOrNull { f ->
+                    RightsGate.isSafeMediaUrl(ProviderId.PEERTUBE, f.optString("fileUrl").ifBlank { f.optString("fileDownloadUrl") })
+                } ?: continue
+                val media = file.optString("fileUrl").ifBlank { file.optString("fileDownloadUrl") }
+                val license = detail.optJSONObject("licence") ?: summary.optJSONObject("licence") ?: JSONObject()
+                val licenseName = clean(license.optString("label")).ifBlank { "Lizenz unbekannt" }
+                if (licenseName.contains("non-commercial", true) || licenseName.contains("NC", true)) continue
+                results += DiscoveryHit(
+                    externalKey = "pt:${host.removePrefix("https://")}:$uuid", title = clean(detail.optString("name")).ifBlank { clean(summary.optString("name")) },
+                    provider = ProviderId.PEERTUBE, sourceLabel = "PeerTube · ${host.removePrefix("https://")}", durationSeconds = duration,
+                    originalPageUrl = "$host/videos/watch/$uuid", directMediaUrl = media, directSources = listOf(DirectSource(media, "MP4", 0)),
+                    licenseId = "PeerTube:${license.optInt("id", -1)}", licenseName = licenseName, licenseUrl = "",
+                    rightsEvidenceUrl = "", rightsHolder = clean(detail.optJSONObject("account")?.optString("displayName").orEmpty()),
+                    description = clean(detail.optString("description")), noDerivatives = license.optInt("id") == 3,
+                    safeStreamWarning = "PeerTube-Lizenzfeld ist eine Uploaderangabe; Rechte und Musik manuell prüfen."
+                )
+                if (results.size >= limit) break
+            }
+        }
+        return results
+    }
+
+    private fun searchNasa(query: String, limit: Int): List<DiscoveryHit> {
+        val search = getJson("https://images-api.nasa.gov/search?q=${enc(query)}&media_type=video&page_size=${limit.coerceIn(1, 8)}")
+        val items = search.optJSONObject("collection")?.optJSONArray("items") ?: JSONArray()
+        val results = mutableListOf<DiscoveryHit>()
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            val data = item.optJSONArray("data")?.optJSONObject(0) ?: continue
+            val id = data.optString("nasa_id")
+            if (id.isBlank() || data.optString("media_type") != "video") continue
+            val assets = runCatching { getJson("https://images-api.nasa.gov/asset/${enc(id)}").optJSONObject("collection")?.optJSONArray("items") }.getOrNull() ?: JSONArray()
+            val media = (0 until assets.length()).mapNotNull { assets.optJSONObject(it)?.optString("href") }
+                .map { it.replaceFirst("http://", "https://") }
+                .firstOrNull { it.startsWith("https://images-assets.nasa.gov/video/") && it.endsWith(".mp4", true) } ?: ""
+            results += DiscoveryHit(
+                externalKey = "nasa:$id", title = clean(data.optString("title")).ifBlank { id }, provider = ProviderId.NASA,
+                sourceLabel = "NASA (nur Vorschau)", durationSeconds = number(data.opt("duration_seconds")).toLong().coerceAtLeast(0),
+                originalPageUrl = "https://images.nasa.gov/details/${enc(id)}", directMediaUrl = media,
+                directSources = if (media.isNotBlank()) listOf(DirectSource(media, "NASA MP4", 0L)) else emptyList(),
+                licenseId = "", licenseName = "NASA-Material: Rechteprüfung je Asset erforderlich",
+                licenseUrl = "https://www.nasa.gov/nasa-brand-center/images-and-media/", rightsEvidenceUrl = "",
+                rightsHolder = clean(data.optString("photographer")), description = clean(data.optString("description")), noDerivatives = false,
+                discoveryOnly = true, safeStreamWarning = "NASA-Ergebnisse sind Discovery-only und können nie übernommen oder gesendet werden."
+            )
+            if (results.size >= limit) break
+        }
+        return results
+    }
+
+    private fun getJson(address: String): JSONObject {
+        val connection = URL(address).openConnection() as HttpURLConnection
+        connection.connectTimeout = 10_000
+        connection.readTimeout = 15_000
+        connection.setRequestProperty("Accept", "application/json")
+        connection.setRequestProperty("User-Agent", "BubbleBreakerNightTV/0.1 (Android local discovery)")
+        try {
+            val code = connection.responseCode
+            if (code !in 200..299) throw IllegalStateException("HTTP $code")
+            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return JSONObject(body)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun JSONObject.value(key: String): String {
+        val value = opt(key)
+        return if (value is JSONObject) clean(value.optString("value")) else clean(optString(key))
+    }
+
+    private fun JSONArray.stringsOrSingle(single: String): List<String> =
+        if (length() == 0) listOf(single).filter(String::isNotBlank) else (0 until length()).mapNotNull { optString(it).takeIf(String::isNotBlank) }
+
+    private fun identifyLicense(name: String, url: String): String {
+        val text = "$name $url"
+        val version = Regex("(?i)(3\\.0|4\\.0)").find(text)?.value ?: ""
+        return when {
+            text.contains("public domain", true) -> "Public domain"
+            text.contains("publicdomain/zero", true) -> "CC0 1.0"
+            text.contains("by-sa", true) -> "CC BY-SA $version".trim()
+            text.contains("by-nd", true) -> "CC BY-ND $version".trim()
+            text.contains("licenses/by/", true) -> "CC BY $version".trim()
+            text.contains("by-nc", true) -> "CC BY-NC $version".trim()
+            else -> ""
+        }
+    }
+
+    private fun parseDuration(value: String): Long {
+        val parts = value.trim().split(':').mapNotNull(String::toLongOrNull)
+        return when (parts.size) {
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            2 -> parts[0] * 60 + parts[1]
+            1 -> parts[0]
+            else -> 0
+        }
+    }
+
+    private fun number(value: Any?): Double = value?.toString()?.toDoubleOrNull() ?: 0.0
+    private fun clean(value: String): String = value.replace(Regex("<[^>]*>"), " ").replace("&amp;", "&").replace("&quot;", "\"")
+        .replace("&#39;", "'").replace(Regex("\\s+"), " ").trim().take(1600)
+    private fun enc(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+}

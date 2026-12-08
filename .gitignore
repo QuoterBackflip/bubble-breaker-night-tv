@@ -1,5 +1,5 @@
 # Local application state and dependencies
-data/
+/data/
 node_modules/
 
 # Environment variables and credentials
@@ -16,6 +16,10 @@ node_modules/
 archive/legacy-root-files/source-catalog.json
 dist/
 build/
+**/build/
+.gradle/
+**/.gradle/
+local.properties
 coverage/
 .next/
 
