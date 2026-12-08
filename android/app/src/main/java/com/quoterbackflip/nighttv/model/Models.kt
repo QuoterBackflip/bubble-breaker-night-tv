@@ -26,20 +26,45 @@ enum class ApprovalStatus(val wireValue: String) {
 enum class ProviderId(
     val wireValue: String,
     val displayName: String,
+    val shortName: String,
     val discoveryOnly: Boolean = false
 ) {
-    INTERNET_ARCHIVE("internet-archive", "Internet Archive"),
-    COMMONS("commons", "Wikimedia Commons"),
-    PRELINGER("prelinger", "Prelinger Archives"),
-    CCC_MEDIA("ccc-media", "CCC media.ccc.de"),
-    BLENDER_OPEN_MOVIES("blender-open-movies", "Blender Open Movies"),
-    PEERTUBE("peertube", "PeerTube-Pilot"),
-    NASA("nasa", "NASA (nur Vorschau)", discoveryOnly = true);
+    COMMONS("commons", "Wikimedia Commons", "Commons"),
+    INTERNET_ARCHIVE("internet-archive", "Internet Archive", "Archive"),
+    PRELINGER("prelinger", "Prelinger Archives", "Prelinger"),
+    CCC_MEDIA("ccc-media", "CCC media.ccc.de", "CCC"),
+    BLENDER_OPEN_MOVIES("blender-open-movies", "Blender Open Movies", "Blender"),
+    PEERTUBE("peertube", "PeerTube-Pilot", "PeerTube"),
+    NASA("nasa", "NASA (nur Vorschau)", "NASA", discoveryOnly = true);
 
     companion object {
         fun fromWire(value: String?): ProviderId =
             entries.firstOrNull { it.wireValue == value } ?: INTERNET_ARCHIVE
     }
+}
+
+enum class VideoTypeOption(val wireValue: String, val label: String) {
+    DOCUMENTARY("documentary", "Doku / Vortrag"),
+    FILM("film", "Film"),
+    MUSIC_VIDEO("music-video", "Musikvideo"),
+    OTHER("other", "Sonstiges");
+
+    companion object {
+        fun fromWire(value: String?): VideoTypeOption =
+            entries.firstOrNull { it.wireValue == value } ?: OTHER
+    }
+}
+
+enum class LicenseSignalFilter(val label: String) {
+    ALL("Alle Treffer"),
+    CLEAR_SIGNAL_ONLY("Klare Lizenz (CC BY/CC0/PD)"),
+    ALLOW_DERIVATIVES_ONLY("Bearbeitung erlaubt (ohne ND)")
+}
+
+enum class ReviewFilter(val label: String) {
+    ALL("Alle"),
+    CANDIDATES("Gesperrt"),
+    APPROVED("Freigegeben")
 }
 
 data class DirectSource(
@@ -51,7 +76,7 @@ data class DirectSource(
 )
 
 data class ContentReview(
-    val outcome: String = "pending", // "safe" | "rejected" | "pending"
+    val outcome: String = "pending",
     val fullVideoAndAudioReviewed: Boolean = false,
     val reviewedAt: String = "",
     val notes: String = ""
@@ -116,6 +141,8 @@ data class DiscoveryHit(
     val rightsHolder: String,
     val description: String,
     val noDerivatives: Boolean,
+    val hasClearLicenseSignal: Boolean = false,
+    val videoType: String = "other",
     val isShortFilmExceptionEligible: Boolean = false,
     val discoveryOnly: Boolean = false,
     val safeStreamWarning: String = "",

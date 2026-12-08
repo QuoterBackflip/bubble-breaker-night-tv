@@ -1,16 +1,34 @@
 package com.quoterbackflip.nighttv.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -19,12 +37,16 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -42,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.quoterbackflip.nighttv.data.AppDataStore
@@ -51,11 +74,15 @@ import com.quoterbackflip.nighttv.data.RightsGate
 import com.quoterbackflip.nighttv.model.ApprovalStatus
 import com.quoterbackflip.nighttv.model.ContentReview
 import com.quoterbackflip.nighttv.model.DiscoveryHit
+import com.quoterbackflip.nighttv.model.LicenseSignalFilter
 import com.quoterbackflip.nighttv.model.MediaItem
 import com.quoterbackflip.nighttv.model.ProviderId
+import com.quoterbackflip.nighttv.model.ReviewFilter
 import com.quoterbackflip.nighttv.model.RightsReview
 import com.quoterbackflip.nighttv.model.SourceFetchOutcome
+import com.quoterbackflip.nighttv.model.VideoTypeOption
 import com.quoterbackflip.nighttv.model.WorkflowArea
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.util.UUID
@@ -84,8 +111,12 @@ fun NightTvApp() {
     var isOnline by remember { mutableStateOf(networkMonitor.isOnline()) }
     var statusMessage by remember { mutableStateOf("") }
 
+    // Discovery state
     var searchQuery by remember { mutableStateOf("") }
-    var searching by remember { mutableStateOf(false) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    var searchProgress by remember { mutableIntStateOf(0) }
+    var searchTotal by remember { mutableIntStateOf(0) }
+    var licenseFilter by remember { mutableStateOf(LicenseSignalFilter.ALL) }
     val activeProviders = remember {
         mutableStateListOf(
             ProviderId.COMMONS,
@@ -93,15 +124,24 @@ fun NightTvApp() {
             ProviderId.PRELINGER,
             ProviderId.CCC_MEDIA,
             ProviderId.BLENDER_OPEN_MOVIES,
-            ProviderId.NASA,
-            ProviderId.PEERTUBE
+            ProviderId.PEERTUBE,
+            ProviderId.NASA
         )
     }
     var discoveryHits by remember { mutableStateOf<List<DiscoveryHit>>(emptyList()) }
     var sourceOutcomes by remember { mutableStateOf<List<SourceFetchOutcome>>(emptyList()) }
 
-    var activeReviewPreviewId by remember { mutableStateOf<String?>(null) }
+    // Review state
+    var reviewFilter by remember { mutableStateOf(ReviewFilter.ALL) }
+    var reviewSearch by remember { mutableStateOf("") }
+    var expandedReviewId by remember { mutableStateOf<String?>(null) }
+    var activePreviewId by remember { mutableStateOf<String?>(null) }
+
+    // Broadcast state
     var broadcastIndex by remember { mutableIntStateOf(0) }
+    var shuffleEnabled by remember { mutableStateOf(false) }
+    var cleanFeedFullscreen by remember { mutableStateOf(false) }
+    var showLowerThirdOverlay by remember { mutableStateOf(true) }
 
     fun persistCatalog(next: List<MediaItem>) {
         catalog = next
@@ -113,33 +153,112 @@ fun NightTvApp() {
         dataStore.saveRejectedKeys(next)
     }
 
+    fun cancelSearch() {
+        searchJob?.cancel()
+        searchJob = null
+        searchProgress = 0
+        searchTotal = 0
+        statusMessage = "Suchlauf abgebrochen."
+    }
+
     fun runSearch(surprise: Boolean) {
         isOnline = networkMonitor.isOnline()
         if (!isOnline) {
-            statusMessage = "Keine Internetverbindung. Lokale Bibliothek und Sendeliste bleiben offline verfügbar."
+            statusMessage = "Keine Internetverbindung. Gespeicherte Bibliothek und Sendeliste bleiben offline verfügbar."
             return
         }
-        val query = if (surprise) listOf("documentary", "space", "ocean", "history", "nature").random() else searchQuery
-        searching = true
-        statusMessage = "Suche läuft über ${activeProviders.size} Quellen..."
-        scope.launch {
-            val outcomes = activeProviders.map { provider ->
-                adapters.searchProvider(provider, query, limit = 6)
-            }
+        searchJob?.cancel()
+        val chosenQuery = if (surprise) adapters.surpriseTopics.random() else searchQuery
+        val selected = activeProviders.toList()
+        searchTotal = selected.size
+        searchProgress = 0
+        statusMessage = if (surprise) {
+            "Überraschungs-Suchlauf („$chosenQuery“) gestartet…"
+        } else {
+            "Suche über ${selected.size} Quellen gestartet…"
+        }
+
+        searchJob = scope.launch {
+            val outcomes = mutableListOf<SourceFetchOutcome>()
             val existingKeys = catalog.map { it.externalKey }.toSet() + rejectedKeys
-            val mergedHits = outcomes.flatMap { it.hits }.map { hit ->
-                hit.copy(alreadyStagedOrRejected = hit.externalKey in existingKeys)
+            val collectedHits = mutableListOf<DiscoveryHit>()
+
+            for (provider in selected) {
+                val result = adapters.searchProvider(provider, chosenQuery, limit = 6)
+                outcomes.add(result)
+                searchProgress += 1
+                result.hits.forEach { hit ->
+                    if (collectedHits.none { it.externalKey == hit.externalKey }) {
+                        collectedHits.add(hit.copy(alreadyStagedOrRejected = hit.externalKey in existingKeys))
+                    }
+                }
+                sourceOutcomes = outcomes.toList()
+                discoveryHits = collectedHits.toList()
             }
-            sourceOutcomes = outcomes
-            discoveryHits = mergedHits
-            searching = false
+
+            searchJob = null
             val failures = outcomes.count { !it.ok }
             statusMessage = if (failures > 0) {
-                "${mergedHits.size} Treffer geladen ($failures Quelle(n) nicht erreichbar)."
+                "${collectedHits.size} Treffer gefunden ($failures Quelle(n) nicht erreichbar)."
             } else {
-                "${mergedHits.size} Treffer als gesperrte Vorschläge geladen."
+                "${collectedHits.size} Treffer geladen. Alle bleiben bis zur Prüfung gesperrt."
             }
         }
+    }
+
+    val sendPlaylist = remember(catalog) {
+        catalog.filter { it.workflowArea == WorkflowArea.SEND_LIST && RightsGate.canPlay(it) }
+    }
+
+    // Vollbild-Clean-Feed für Cast / HDMI / OBS-Screen-Capture auf Twitch & Kick
+    if (cleanFeedFullscreen && sendPlaylist.isNotEmpty()) {
+        val safeIdx = broadcastIndex.coerceIn(0, sendPlaylist.lastIndex)
+        val item = sendPlaylist[safeIdx]
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            VideoPlayerBox(
+                streamUrl = RightsGate.resolvePlayableStreamUrl(item),
+                autoPlay = true,
+                cleanFeedMode = true,
+                modifier = Modifier.align(Alignment.Center),
+                onPlaybackEnded = {
+                    broadcastIndex = if (shuffleEnabled && sendPlaylist.size > 1) {
+                        (sendPlaylist.indices - safeIdx).random()
+                    } else {
+                        (safeIdx + 1) % sendPlaylist.size
+                    }
+                }
+            )
+
+            if (showLowerThirdOverlay) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .background(Color(0x990B0F17))
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Text(item.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text(
+                        text = "${item.source} · ${item.licenseName.ifBlank { "Manuell geprüft" }}",
+                        color = Color(0xFFFBBF24),
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = { cleanFeedFullscreen = false },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "Clean-Feed schließen", tint = Color.White)
+            }
+        }
+        return
     }
 
     MaterialTheme(colorScheme = NightColors) {
@@ -148,12 +267,17 @@ fun NightTvApp() {
                 TopAppBar(
                     title = {
                         Column {
-                            Text("Bubble Breaker · Night-TV", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                             Text(
-                                text = "Speicher: ${dataStore.storagePathDescription}",
+                                text = "Bubble Breaker · Night-TV",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isOnline) "Online · Lokal geschützt" else "Offline-Modus",
                                 fontSize = 11.sp,
-                                color = Color(0xFF94A3B8),
-                                maxLines = 1
+                                color = if (isOnline) Color(0xFF34D399) else Color(0xFFFCA5A5)
                             )
                         }
                     },
@@ -162,29 +286,32 @@ fun NightTvApp() {
             },
             bottomBar = {
                 NavigationBar(containerColor = Color(0xFF0D121C)) {
+                    val reviewCount = catalog.count {
+                        it.workflowArea == WorkflowArea.REVIEW || it.workflowArea == WorkflowArea.LIBRARY
+                    }
                     NavigationBarItem(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        icon = {},
-                        label = { Text("Suche") }
+                        icon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        label = { Text("Suche", maxLines = 1) }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        icon = {},
-                        label = {
-                            val reviewCount = catalog.count { it.workflowArea == WorkflowArea.REVIEW || it.workflowArea == WorkflowArea.LIBRARY }
-                            Text("Prüfung ($reviewCount)")
-                        }
+                        icon = { Icon(Icons.Default.VerifiedUser, contentDescription = null) },
+                        label = { Text("Prüfen ($reviewCount)", maxLines = 1) }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 2,
                         onClick = { selectedTab = 2 },
-                        icon = {},
-                        label = {
-                            val sendCount = catalog.count { it.workflowArea == WorkflowArea.SEND_LIST && RightsGate.canPlay(it) }
-                            Text("Sendung ($sendCount)")
-                        }
+                        icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                        label = { Text("Sendung (${sendPlaylist.size})", maxLines = 1) }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        label = { Text("Quellen", maxLines = 1) }
                     )
                 }
             }
@@ -193,22 +320,8 @@ fun NightTvApp() {
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
-                if (!isOnline) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF3F1D1D)),
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                    ) {
-                        Text(
-                            text = "Offline-Modus: Keine aktive Internetverbindung erkannt. Bestehende gespeicherte Einträge bleiben einsehbar.",
-                            color = Color(0xFFFECACA),
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-                }
-
                 if (statusMessage.isNotBlank()) {
                     Text(
                         text = statusMessage,
@@ -219,27 +332,33 @@ fun NightTvApp() {
                 }
 
                 when (selectedTab) {
-                    0 -> DiscoveryTab(
+                    0 -> DiscoveryMobileTab(
                         searchQuery = searchQuery,
                         onQueryChange = { searchQuery = it },
-                        searching = searching,
+                        isSearching = searchJob != null,
+                        progress = searchProgress,
+                        total = searchTotal,
                         activeProviders = activeProviders,
                         onToggleProvider = { p ->
                             if (p in activeProviders && activeProviders.size > 1) activeProviders.remove(p)
                             else if (p !in activeProviders) activeProviders.add(p)
                         },
+                        licenseFilter = licenseFilter,
+                        onSelectLicenseFilter = { licenseFilter = it },
                         onSearch = { runSearch(surprise = false) },
                         onSurprise = { runSearch(surprise = true) },
+                        onCancelSearch = { cancelSearch() },
                         outcomes = sourceOutcomes,
                         hits = discoveryHits,
                         onStageHit = { hit ->
-                            if (hit.discoveryOnly || hit.alreadyStagedOrRejected) return@DiscoveryTab
+                            if (hit.discoveryOnly || hit.alreadyStagedOrRejected) return@DiscoveryMobileTab
                             val newItem = MediaItem(
                                 id = UUID.randomUUID().toString(),
                                 externalKey = hit.externalKey,
                                 title = hit.title,
                                 provider = hit.provider,
                                 source = hit.sourceLabel,
+                                videoType = hit.videoType,
                                 status = ApprovalStatus.CANDIDATE,
                                 workflowArea = WorkflowArea.REVIEW,
                                 redistribution = false,
@@ -259,7 +378,7 @@ fun NightTvApp() {
                             discoveryHits = discoveryHits.map {
                                 if (it.externalKey == hit.externalKey) it.copy(alreadyStagedOrRejected = true) else it
                             }
-                            statusMessage = "Als gesperrter Prüfkandidat gespeichert: ${hit.title}"
+                            statusMessage = "Als gesperrter Prüfkandidat übernommen: ${hit.title}"
                         },
                         onRejectHit = { hit ->
                             persistRejected(rejectedKeys + hit.externalKey)
@@ -267,27 +386,33 @@ fun NightTvApp() {
                         }
                     )
 
-                    1 -> ReviewTab(
-                        items = catalog.filter { it.workflowArea == WorkflowArea.REVIEW || it.workflowArea == WorkflowArea.LIBRARY },
-                        activePreviewId = activeReviewPreviewId,
-                        onTogglePreview = { id ->
-                            activeReviewPreviewId = if (activeReviewPreviewId == id) null else id
+                    1 -> ReviewMobileTab(
+                        items = catalog.filter {
+                            it.workflowArea == WorkflowArea.REVIEW || it.workflowArea == WorkflowArea.LIBRARY
                         },
+                        filter = reviewFilter,
+                        onFilterChange = { reviewFilter = it },
+                        searchText = reviewSearch,
+                        onSearchChange = { reviewSearch = it },
+                        expandedId = expandedReviewId,
+                        onToggleExpand = { id -> expandedReviewId = if (expandedReviewId == id) null else id },
+                        activePreviewId = activePreviewId,
+                        onTogglePreview = { id -> activePreviewId = if (activePreviewId == id) null else id },
                         onSaveApproval = { updated ->
                             persistCatalog(catalog.map { if (it.id == updated.id) updated else it })
                             statusMessage = if (updated.status == ApprovalStatus.APPROVED) {
-                                "Freigabe gespeichert: ${updated.title} (noch nicht in Sendeliste)"
+                                "Prüfung freigegeben: ${updated.title}. Jetzt optional zur Sendeliste hinzufügen."
                             } else {
-                                "Prüfung unvollständig — Kandidat bleibt gesperrt."
+                                "Prüfung gespeichert — fehlende Haken halten den Eintrag gesperrt."
                             }
                         },
                         onAddToSendList = { item ->
                             val candidate = item.copy(workflowArea = WorkflowArea.SEND_LIST)
                             if (RightsGate.canPlay(candidate)) {
                                 persistCatalog(catalog.map { if (it.id == item.id) candidate else it })
-                                statusMessage = "Ausdrücklich zur Sendeliste hinzugefügt: ${item.title}"
+                                statusMessage = "In Sendeliste aufgenommen: ${item.title}"
                             } else {
-                                statusMessage = "Sendefreigabe blockiert: Rechte- und Inhaltsprüfung nicht vollständig."
+                                statusMessage = "Sendeliste blockiert: Rechte-/Inhaltsprüfung nicht vollständig."
                             }
                         },
                         onDelete = { item ->
@@ -296,9 +421,14 @@ fun NightTvApp() {
                         }
                     )
 
-                    else -> BroadcastTab(
-                        playlist = catalog.filter { it.workflowArea == WorkflowArea.SEND_LIST && RightsGate.canPlay(it) },
+                    2 -> BroadcastMobileTab(
+                        playlist = sendPlaylist,
                         currentIndex = broadcastIndex,
+                        shuffleEnabled = shuffleEnabled,
+                        showLowerThirdOverlay = showLowerThirdOverlay,
+                        onToggleShuffle = { shuffleEnabled = !shuffleEnabled },
+                        onToggleLowerThird = { showLowerThirdOverlay = !showLowerThirdOverlay },
+                        onEnterCleanFeed = { cleanFeedFullscreen = true },
                         onSelectIndex = { broadcastIndex = it },
                         onRemoveFromSendList = { item ->
                             persistCatalog(
@@ -309,6 +439,21 @@ fun NightTvApp() {
                             broadcastIndex = 0
                         }
                     )
+
+                    else -> SourcesStatusMobileTab(
+                        isOnline = isOnline,
+                        onRecheckNetwork = {
+                            isOnline = networkMonitor.isOnline()
+                            statusMessage = if (isOnline) "Internetverbindung aktiv." else "Offline erkannt."
+                        },
+                        storagePath = dataStore.storagePathDescription,
+                        catalog = catalog,
+                        rejectedCount = rejectedKeys.size,
+                        onClearRejected = {
+                            persistRejected(emptySet())
+                            statusMessage = "Liste ausgeschlossener Treffer zurückgesetzt."
+                        }
+                    )
                 }
             }
         }
@@ -316,63 +461,117 @@ fun NightTvApp() {
 }
 
 @Composable
-private fun DiscoveryTab(
+private fun DiscoveryMobileTab(
     searchQuery: String,
     onQueryChange: (String) -> Unit,
-    searching: Boolean,
+    isSearching: Boolean,
+    progress: Int,
+    total: Int,
     activeProviders: List<ProviderId>,
     onToggleProvider: (ProviderId) -> Unit,
+    licenseFilter: LicenseSignalFilter,
+    onSelectLicenseFilter: (LicenseSignalFilter) -> Unit,
     onSearch: () -> Unit,
     onSurprise: () -> Unit,
+    onCancelSearch: () -> Unit,
     outcomes: List<SourceFetchOutcome>,
     hits: List<DiscoveryHit>,
     onStageHit: (DiscoveryHit) -> Unit,
     onRejectHit: (DiscoveryHit) -> Unit
 ) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val visibleHits = remember(hits, licenseFilter) {
+        when (licenseFilter) {
+            LicenseSignalFilter.ALL -> hits
+            LicenseSignalFilter.CLEAR_SIGNAL_ONLY -> hits.filter { it.hasClearLicenseSignal }
+            LicenseSignalFilter.ALLOW_DERIVATIVES_ONLY -> hits.filter { !it.noDerivatives }
+        }
+    }
+
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(bottom = 16.dp)
+    ) {
         item {
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onQueryChange,
-                label = { Text("Suchbegriff (optional)") },
+                label = { Text("Thema oder Stichwort (optional)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onSearch,
-                    enabled = !searching,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B))
-                ) {
-                    Text(if (searching) "Suche..." else "Quellen durchsuchen")
-                }
-                OutlinedButton(onClick = onSurprise, enabled = !searching) {
-                    Text("Überrasch mich!")
-                }
-            }
-            Spacer(Modifier.height(8.dp))
+
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                ProviderId.entries.take(4).forEach { p ->
+                Button(
+                    onClick = onSurprise,
+                    enabled = !isSearching,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text("Überrasch mich!", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+                if (isSearching) {
+                    OutlinedButton(
+                        onClick = onCancelSearch,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Stopp", maxLines = 1)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onSearch,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Suchen", maxLines = 1)
+                    }
+                }
+            }
+
+            if (isSearching && total > 0) {
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { progress.toFloat() / total.toFloat() },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "Prüfe Quelle $progress von $total…",
+                    fontSize = 11.sp,
+                    color = Color(0xFF94A3B8),
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text("Aktive Quellen", fontSize = 11.sp, color = Color(0xFF94A3B8))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(ProviderId.entries) { p ->
                     FilterChip(
                         selected = p in activeProviders,
                         onClick = { onToggleProvider(p) },
-                        label = { Text(p.displayName, fontSize = 11.sp) }
+                        label = { Text(p.shortName, maxLines = 1) }
                     )
                 }
             }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+
+            Spacer(Modifier.height(4.dp))
+            Text("Lizenz-Filter", fontSize = 11.sp, color = Color(0xFF94A3B8))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                ProviderId.entries.drop(4).forEach { p ->
+                items(LicenseSignalFilter.entries) { filter ->
                     FilterChip(
-                        selected = p in activeProviders,
-                        onClick = { onToggleProvider(p) },
-                        label = { Text(p.displayName, fontSize = 11.sp) }
+                        selected = licenseFilter == filter,
+                        onClick = { onSelectLicenseFilter(filter) },
+                        label = { Text(filter.label, maxLines = 1) }
                     )
                 }
             }
@@ -386,7 +585,7 @@ private fun DiscoveryTab(
                     border = BorderStroke(1.dp, Color(0xFFF59E0B))
                 ) {
                     Column(Modifier.padding(12.dp)) {
-                        Text("Quellen-Hinweise", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text("Nicht erreichbare Quellen", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         failedOutcomes.forEach {
                             Text("• ${it.message}", fontSize = 12.sp, color = Color(0xFFFDE68A))
                         }
@@ -395,7 +594,7 @@ private fun DiscoveryTab(
             }
         }
 
-        items(hits, key = { it.externalKey }) { hit ->
+        items(visibleHits, key = { it.externalKey }) { hit ->
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
                 border = BorderStroke(1.dp, Color(0x22FFFFFF)),
@@ -403,36 +602,51 @@ private fun DiscoveryTab(
             ) {
                 Column(Modifier.padding(14.dp)) {
                     Text(hit.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "${hit.sourceLabel} · ${hit.durationSeconds / 60} Min. · ${hit.licenseName.ifBlank { "Lizenz prüfen" }}",
+                        text = "${hit.sourceLabel} · ${hit.durationSeconds / 60} Min.",
                         fontSize = 12.sp,
                         color = Color(0xFF94A3B8)
+                    )
+                    Text(
+                        text = when {
+                            hit.discoveryOnly -> "Status: Discovery-only (für Sendung gesperrt)"
+                            hit.hasClearLicenseSignal -> "Lizenzsignal: ${hit.licenseName.ifBlank { "CC / PD erkannt" }} · manuelle Prüfung nötig"
+                            else -> "Lizenzhinweis: ${hit.licenseName.ifBlank { "Unklar — Link/Rechte prüfen" }}"
+                        },
+                        fontSize = 12.sp,
+                        color = when {
+                            hit.discoveryOnly -> Color(0xFFFCA5A5)
+                            hit.hasClearLicenseSignal -> Color(0xFF34D399)
+                            else -> Color(0xFFFBBF24)
+                        }
                     )
                     if (hit.safeStreamWarning.isNotBlank()) {
                         Text(
                             text = hit.safeStreamWarning,
                             fontSize = 12.sp,
-                            color = Color(0xFFFBBF24),
+                            color = Color(0xFFFDE68A),
                             modifier = Modifier.padding(top = 4.dp)
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (hit.discoveryOnly) {
-                            Text(
-                                text = "Discovery-only (Übernahme gesperrt)",
-                                fontSize = 12.sp,
-                                color = Color(0xFFFCA5A5)
-                            )
-                        } else {
+                        if (!hit.discoveryOnly) {
                             Button(
                                 onClick = { onStageHit(hit) },
-                                enabled = !hit.alreadyStagedOrRejected
+                                enabled = !hit.alreadyStagedOrRejected,
+                                modifier = Modifier.heightIn(min = 44.dp)
                             ) {
-                                Text(if (hit.alreadyStagedOrRejected) "Bereits im Workflow" else "Zur Prüfung übernehmen")
+                                Text(
+                                    text = if (hit.alreadyStagedOrRejected) "Übernommen" else "Zur Prüfung",
+                                    maxLines = 1
+                                )
                             }
-                            OutlinedButton(onClick = { onRejectHit(hit) }) {
-                                Text("Ausschließen")
+                            OutlinedButton(
+                                onClick = { onRejectHit(hit) },
+                                modifier = Modifier.heightIn(min = 44.dp)
+                            ) {
+                                Text("Ausschließen", maxLines = 1)
                             }
                         }
                     }
@@ -443,25 +657,71 @@ private fun DiscoveryTab(
 }
 
 @Composable
-private fun ReviewTab(
+private fun ReviewMobileTab(
     items: List<MediaItem>,
+    filter: ReviewFilter,
+    onFilterChange: (ReviewFilter) -> Unit,
+    searchText: String,
+    onSearchChange: (String) -> Unit,
+    expandedId: String?,
+    onToggleExpand: (String) -> Unit,
     activePreviewId: String?,
     onTogglePreview: (String) -> Unit,
     onSaveApproval: (MediaItem) -> Unit,
     onAddToSendList: (MediaItem) -> Unit,
     onDelete: (MediaItem) -> Unit
 ) {
-    if (items.isEmpty()) {
-        Text(
-            text = "Noch keine Prüfkandidaten. Suche zuerst Videos unter „Suche“ und übernimm sie gesperrt zur Prüfung.",
-            color = Color(0xFF94A3B8),
-            fontSize = 14.sp
-        )
-        return
+    val filtered = remember(items, filter, searchText) {
+        items.filter { item ->
+            val matchesFilter = when (filter) {
+                ReviewFilter.ALL -> true
+                ReviewFilter.CANDIDATES -> item.status != ApprovalStatus.APPROVED
+                ReviewFilter.APPROVED -> item.status == ApprovalStatus.APPROVED
+            }
+            val matchesSearch = searchText.isBlank() ||
+                item.title.contains(searchText, ignoreCase = true) ||
+                item.source.contains(searchText, ignoreCase = true)
+            matchesFilter && matchesSearch
+        }
     }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(items, key = { it.id }) { item ->
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(bottom = 16.dp)
+    ) {
+        item {
+            OutlinedTextField(
+                value = searchText,
+                onValueChange = onSearchChange,
+                label = { Text("Kandidaten filtern") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(ReviewFilter.entries) { f ->
+                    FilterChip(
+                        selected = filter == f,
+                        onClick = { onFilterChange(f) },
+                        label = { Text(f.label, maxLines = 1) }
+                    )
+                }
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            item {
+                Text(
+                    text = "Keine passenden Prüfkandidaten. Übernimm Videos aus „Suche“.",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+            }
+        }
+
+        items(filtered, key = { it.id }) { item ->
+            val isExpanded = expandedId == item.id
             var safeReviewed by remember(item.id) {
                 mutableStateOf(item.contentReview.outcome == "safe" && item.contentReview.fullVideoAndAudioReviewed)
             }
@@ -469,113 +729,218 @@ private fun ReviewTab(
             var kickOk by remember(item.id) { mutableStateOf(item.rightsReview.kick) }
             var creatorMusicOk by remember(item.id) { mutableStateOf(item.rightsReview.creatorAndEmbeddedRightsChecked) }
             var ndChecked by remember(item.id) { mutableStateOf(item.rightsReview.noDerivativesTermsChecked) }
+            var filmRightsOk by remember(item.id) { mutableStateOf(item.rightsReview.filmRightsChecked) }
+            var musicRightsOk by remember(item.id) { mutableStateOf(item.rightsReview.musicAndMasterRightsChecked) }
+            var visualRightsOk by remember(item.id) { mutableStateOf(item.rightsReview.visualRightsChecked) }
             var shortException by remember(item.id) { mutableStateOf(item.shortDurationException) }
+            var selectedVideoType by remember(item.id) { mutableStateOf(VideoTypeOption.fromWire(item.videoType)) }
+            var selectedStreamUrl by remember(item.id) {
+                mutableStateOf(RightsGate.resolvePlayableStreamUrl(item) ?: "")
+            }
             var evidenceUrl by remember(item.id) { mutableStateOf(item.rightsEvidenceUrl) }
             var rightsHolder by remember(item.id) { mutableStateOf(item.rightsHolder) }
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                border = BorderStroke(
+                    1.dp,
+                    if (item.status == ApprovalStatus.APPROVED) Color(0x5510B981) else Color(0x22FFFFFF)
+                ),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(14.dp)) {
-                    Text(item.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Text(
-                        text = "${item.source} · Status: ${if (item.status == ApprovalStatus.APPROVED) "Freigegeben (Bibliothek)" else "Gesperrter Kandidat"}",
-                        fontSize = 12.sp,
-                        color = if (item.status == ApprovalStatus.APPROVED) Color(0xFF34D399) else Color(0xFFFBBF24)
-                    )
-                    if (item.safeStreamNote.isNotBlank()) {
-                        Text(item.safeStreamNote, fontSize = 12.sp, color = Color(0xFFFDE68A))
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = { onTogglePreview(item.id) }) {
-                        Text(if (activePreviewId == item.id) "Vorschau schließen" else "Videovorschau laden")
-                    }
-                    if (activePreviewId == item.id) {
-                        Spacer(Modifier.height(8.dp))
-                        VideoPlayerBox(streamUrl = RightsGate.resolvePlayableStreamUrl(item))
-                    }
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = Color(0x22FFFFFF))
-
-                    CheckLine("Vollständiges Video & Audio geprüft (Safe-Stream)", safeReviewed) { safeReviewed = it }
-                    CheckLine("Kommerzielle Nutzung auf Twitch bestätigt", twitchOk) { twitchOk = it }
-                    CheckLine("Kommerzielle Nutzung auf Kick bestätigt", kickOk) { kickOk = it }
-                    CheckLine("Urheber-, Musik- & Drittmaterialrechte geprüft", creatorMusicOk) { creatorMusicOk = it }
-
-                    if (item.noDerivatives) {
-                        CheckLine("ND-Lizenzbedingungen (keine Bearbeitung) eingehalten", ndChecked) { ndChecked = it }
-                    }
-                    if (item.durationSeconds in 1 until (20 * 60)) {
-                        CheckLine("Kurzvideo-Ausnahme (< 20 Min.) ausdrücklich bestätigt", shortException) { shortException = it }
-                    }
-
-                    OutlinedTextField(
-                        value = rightsHolder,
-                        onValueChange = { rightsHolder = it },
-                        label = { Text("Rechteinhaber (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                    )
-                    OutlinedTextField(
-                        value = evidenceUrl,
-                        onValueChange = { evidenceUrl = it },
-                        label = { Text("Rechte-/Lizenzlink HTTPS (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                    )
-
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                val now = Instant.now().toString()
-                                val allChecksPassed = safeReviewed && twitchOk && kickOk && creatorMusicOk &&
-                                    (!item.noDerivatives || ndChecked) &&
-                                    (item.durationSeconds >= 20 * 60 || shortException)
-                                val normalizedEvidence = RightsGate.normalizeHttps(evidenceUrl)
-                                val updated = item.copy(
-                                    status = if (allChecksPassed) ApprovalStatus.APPROVED else ApprovalStatus.CANDIDATE,
-                                    workflowArea = if (allChecksPassed) WorkflowArea.LIBRARY else WorkflowArea.REVIEW,
-                                    redistribution = allChecksPassed,
-                                    rightsHolder = rightsHolder.trim(),
-                                    rightsEvidenceUrl = normalizedEvidence,
-                                    shortDurationException = shortException,
-                                    shortDurationExceptionReviewedAt = if (shortException) now else "",
-                                    contentReview = ContentReview(
-                                        outcome = if (safeReviewed) "safe" else "pending",
-                                        fullVideoAndAudioReviewed = safeReviewed,
-                                        reviewedAt = if (safeReviewed) now else ""
-                                    ),
-                                    rightsReview = RightsReview(
-                                        twitch = twitchOk,
-                                        kick = kickOk,
-                                        creatorAndEmbeddedRightsChecked = creatorMusicOk,
-                                        noDerivativesTermsChecked = ndChecked,
-                                        userRightsAttested = allChecksPassed && normalizedEvidence.isEmpty(),
-                                        evidenceProvided = normalizedEvidence.isNotEmpty(),
-                                        reviewedAt = if (allChecksPassed) now else ""
-                                    )
-                                )
-                                onSaveApproval(updated)
-                            }
-                        ) {
-                            Text("Prüfung speichern")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleExpand(item.id) }
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(item.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text(
+                                text = "${item.source} · ${item.durationSeconds / 60} Min. · " +
+                                    if (item.status == ApprovalStatus.APPROVED) "Freigegeben" else "Gesperrt",
+                                fontSize = 12.sp,
+                                color = if (item.status == ApprovalStatus.APPROVED) Color(0xFF34D399) else Color(0xFFFBBF24)
+                            )
                         }
-
                         if (item.status == ApprovalStatus.APPROVED) {
-                            Button(
-                                onClick = { onAddToSendList(item) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981))
+                            Icon(Icons.Default.CheckCircle, contentDescription = "Freigegeben", tint = Color(0xFF10B981))
+                        }
+                    }
+
+                    if (!isExpanded) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { onToggleExpand(item.id) },
+                                modifier = Modifier.heightIn(min = 44.dp)
                             ) {
-                                Text("Zur Sendeliste")
+                                Text("Prüfung öffnen", maxLines = 1)
+                            }
+                            if (item.status == ApprovalStatus.APPROVED) {
+                                Button(
+                                    onClick = { onAddToSendList(item) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                    modifier = Modifier.heightIn(min = 44.dp)
+                                ) {
+                                    Text("Zur Sendeliste", maxLines = 1)
+                                }
+                            }
+                        }
+                    } else {
+                        if (item.safeStreamNote.isNotBlank()) {
+                            Text(
+                                text = item.safeStreamNote,
+                                fontSize = 12.sp,
+                                color = Color(0xFFFDE68A),
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { onTogglePreview(item.id) },
+                            modifier = Modifier.heightIn(min = 44.dp)
+                        ) {
+                            Text(if (activePreviewId == item.id) "Vorschau schließen" else "Videovorschau laden")
+                        }
+
+                        if (activePreviewId == item.id) {
+                            Spacer(Modifier.height(8.dp))
+                            if (item.directSources.size > 1) {
+                                Text("Streamqualität (<= 5 Mbit/s)", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(item.directSources) { src ->
+                                        FilterChip(
+                                            selected = selectedStreamUrl == src.url,
+                                            onClick = { selectedStreamUrl = src.url },
+                                            label = { Text("${src.label} (${src.bitrate / 1000} kbps)", maxLines = 1) }
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            VideoPlayerBox(
+                                streamUrl = selectedStreamUrl.ifBlank { RightsGate.resolvePlayableStreamUrl(item) }
+                            )
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = Color(0x22FFFFFF))
+
+                        Text("Videoart", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(VideoTypeOption.entries) { vt ->
+                                FilterChip(
+                                    selected = selectedVideoType == vt,
+                                    onClick = { selectedVideoType = vt },
+                                    label = { Text(vt.label, maxLines = 1) }
+                                )
                             }
                         }
 
-                        OutlinedButton(onClick = { onDelete(item) }) {
-                            Text("Entfernen")
+                        CheckLine("Vollständiges Video & Audio geprüft (Safe-Stream)", safeReviewed) { safeReviewed = it }
+                        CheckLine("Kommerzielle Ausstrahlung auf Twitch erlaubt", twitchOk) { twitchOk = it }
+                        CheckLine("Kommerzielle Ausstrahlung auf Kick erlaubt", kickOk) { kickOk = it }
+                        CheckLine("Urheber-, Musik- & Drittmaterialrechte geprüft", creatorMusicOk) { creatorMusicOk = it }
+
+                        if (selectedVideoType == VideoTypeOption.FILM) {
+                            CheckLine("Film-/Vorführrechte ausdrücklich geklärt", filmRightsOk) { filmRightsOk = it }
+                            CheckLine("Bild-/Szenenrechte ausdrücklich geklärt", visualRightsOk) { visualRightsOk = it }
+                        } else if (selectedVideoType == VideoTypeOption.MUSIC_VIDEO) {
+                            CheckLine("Musik-/Tonträgerrechte (Master & Publishing) geklärt", musicRightsOk) { musicRightsOk = it }
+                            CheckLine("Bild-/Performance-Rechte geklärt", visualRightsOk) { visualRightsOk = it }
+                        }
+
+                        if (item.noDerivatives) {
+                            CheckLine("ND-Bedingung: keine Bearbeitung im Stream", ndChecked) { ndChecked = it }
+                        }
+                        if (item.durationSeconds in 1 until (20 * 60)) {
+                            CheckLine("Kurzvideo-Ausnahme (< 20 Min.) bestätigt", shortException) { shortException = it }
+                        }
+
+                        OutlinedTextField(
+                            value = rightsHolder,
+                            onValueChange = { rightsHolder = it },
+                            label = { Text("Rechteinhaber (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                        )
+                        OutlinedTextField(
+                            value = evidenceUrl,
+                            onValueChange = { evidenceUrl = it },
+                            label = { Text("Rechte-/Lizenzlink HTTPS (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                        )
+
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    val now = Instant.now().toString()
+                                    val mediaTypeOk = when (selectedVideoType) {
+                                        VideoTypeOption.FILM -> filmRightsOk && visualRightsOk
+                                        VideoTypeOption.MUSIC_VIDEO -> musicRightsOk && visualRightsOk
+                                        else -> true
+                                    }
+                                    val allChecksPassed = safeReviewed && twitchOk && kickOk && creatorMusicOk &&
+                                        mediaTypeOk &&
+                                        (!item.noDerivatives || ndChecked) &&
+                                        (item.durationSeconds >= 20 * 60 || shortException)
+                                    val normalizedEvidence = RightsGate.normalizeHttps(evidenceUrl)
+                                    val updated = item.copy(
+                                        videoType = selectedVideoType.wireValue,
+                                        selectedDirectSourceUrl = selectedStreamUrl,
+                                        status = if (allChecksPassed) ApprovalStatus.APPROVED else ApprovalStatus.CANDIDATE,
+                                        workflowArea = if (allChecksPassed) WorkflowArea.LIBRARY else WorkflowArea.REVIEW,
+                                        redistribution = allChecksPassed,
+                                        rightsHolder = rightsHolder.trim(),
+                                        rightsEvidenceUrl = normalizedEvidence,
+                                        shortDurationException = shortException,
+                                        shortDurationExceptionReviewedAt = if (shortException) now else "",
+                                        contentReview = ContentReview(
+                                            outcome = if (safeReviewed) "safe" else "pending",
+                                            fullVideoAndAudioReviewed = safeReviewed,
+                                            reviewedAt = if (safeReviewed) now else ""
+                                        ),
+                                        rightsReview = RightsReview(
+                                            twitch = twitchOk,
+                                            kick = kickOk,
+                                            creatorAndEmbeddedRightsChecked = creatorMusicOk,
+                                            noDerivativesTermsChecked = ndChecked,
+                                            filmRightsChecked = filmRightsOk,
+                                            musicAndMasterRightsChecked = musicRightsOk,
+                                            visualRightsChecked = visualRightsOk,
+                                            userRightsAttested = allChecksPassed && normalizedEvidence.isEmpty(),
+                                            evidenceProvided = normalizedEvidence.isNotEmpty(),
+                                            reviewedAt = if (allChecksPassed) now else ""
+                                        )
+                                    )
+                                    onSaveApproval(updated)
+                                },
+                                modifier = Modifier.heightIn(min = 44.dp)
+                            ) {
+                                Text("Speichern", maxLines = 1)
+                            }
+
+                            if (item.status == ApprovalStatus.APPROVED) {
+                                Button(
+                                    onClick = { onAddToSendList(item) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                    modifier = Modifier.heightIn(min = 44.dp)
+                                ) {
+                                    Text("Zur Sendeliste", maxLines = 1)
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = { onDelete(item) },
+                                modifier = Modifier.heightIn(min = 44.dp)
+                            ) {
+                                Text("Löschen", maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -585,67 +950,128 @@ private fun ReviewTab(
 }
 
 @Composable
-private fun BroadcastTab(
+private fun BroadcastMobileTab(
     playlist: List<MediaItem>,
     currentIndex: Int,
+    shuffleEnabled: Boolean,
+    showLowerThirdOverlay: Boolean,
+    onToggleShuffle: () -> Unit,
+    onToggleLowerThird: () -> Unit,
+    onEnterCleanFeed: () -> Unit,
     onSelectIndex: (Int) -> Unit,
     onRemoveFromSendList: (MediaItem) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                text = "Lokaler Sendelisten-Player · Startet keinen öffentlichen Twitch- oder Kick-Stream.",
-                fontSize = 12.sp,
-                color = Color(0xFF94A3B8),
-                modifier = Modifier.padding(12.dp)
-            )
-        }
-
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (playlist.isEmpty()) {
-            Text(
-                text = "Die Sendeliste ist leer. Videos müssen zuerst vollständig geprüft, freigegeben und ausdrücklich zur Sendeliste hinzugefügt werden.",
-                color = Color(0xFF94A3B8),
-                fontSize = 14.sp
-            )
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
+                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Sendeliste ist leer", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Prüfe Videos im Tab „Prüfen“ manuell für Twitch & Kick und füge sie ausdrücklich zur Sendeliste hinzu.",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 13.sp
+                    )
+                }
+            }
             return
         }
 
         val safeIndex = currentIndex.coerceIn(0, playlist.lastIndex)
         val activeItem = playlist[safeIndex]
-        val streamUrl = RightsGate.resolvePlayableStreamUrl(activeItem)
 
         VideoPlayerBox(
-            streamUrl = streamUrl,
+            streamUrl = RightsGate.resolvePlayableStreamUrl(activeItem),
+            autoPlay = false,
             onPlaybackEnded = {
-                if (playlist.isNotEmpty()) {
-                    onSelectIndex((safeIndex + 1) % playlist.size)
-                }
+                onSelectIndex(
+                    if (shuffleEnabled && playlist.size > 1) {
+                        (playlist.indices - safeIndex).random()
+                    } else {
+                        (safeIndex + 1) % playlist.size
+                    }
+                )
             }
         )
 
+        Column {
+            Text(activeItem.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text(
+                text = "${activeItem.source} · Clip ${safeIndex + 1} von ${playlist.size} · Kein automatischer Twitch-/Kick-Start",
+                fontSize = 12.sp,
+                color = Color(0xFF94A3B8)
+            )
+        }
+
         Row(
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(activeItem.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                Text("${activeItem.source} · ${safeIndex + 1} / ${playlist.size}", fontSize = 12.sp, color = Color(0xFF94A3B8))
+            OutlinedButton(
+                onClick = { onSelectIndex((safeIndex - 1 + playlist.size) % playlist.size) },
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Default.SkipPrevious, contentDescription = "Vorheriges")
             }
-            Button(onClick = { onSelectIndex((safeIndex + 1) % playlist.size) }) {
-                Text("Nächstes")
+            OutlinedButton(
+                onClick = {
+                    onSelectIndex(
+                        if (shuffleEnabled && playlist.size > 1) {
+                            (playlist.indices - safeIndex).random()
+                        } else {
+                            (safeIndex + 1) % playlist.size
+                        }
+                    )
+                },
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Default.SkipNext, contentDescription = "Nächstes")
             }
+            FilterChip(
+                selected = shuffleEnabled,
+                onClick = onToggleShuffle,
+                leadingIcon = { Icon(Icons.Default.Shuffle, contentDescription = null) },
+                label = { Text("Shuffle", maxLines = 1) }
+            )
+            Spacer(Modifier.weight(1f))
+            Button(
+                onClick = onEnterCleanFeed,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Default.Cast, contentDescription = null)
+                Spacer(Modifier.width(4.dp))
+                Text("Vollbild", maxLines = 1)
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Titel-/Lizenz-Bauchbinde im Vollbild", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+            Switch(checked = showLowerThirdOverlay, onCheckedChange = { onToggleLowerThird() })
         }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(playlist, key = { it.id }) { item ->
+                val isPlaying = item.id == activeItem.id
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-                    modifier = Modifier.fillMaxWidth()
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isPlaying) Color(0xFF1B2438) else Color(0xFF131926)
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isPlaying) Color(0xFFF59E0B) else Color(0x22FFFFFF)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectIndex(playlist.indexOf(item)) }
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -654,12 +1080,94 @@ private fun BroadcastTab(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(item.title, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text(item.source, fontSize = 11.sp, color = Color(0xFF94A3B8))
+                            Text("${item.source} · ${item.durationSeconds / 60} Min.", fontSize = 11.sp, color = Color(0xFF94A3B8))
                         }
-                        OutlinedButton(onClick = { onRemoveFromSendList(item) }) {
-                            Text("Aus Sendeliste")
+                        OutlinedButton(
+                            onClick = { onRemoveFromSendList(item) },
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) {
+                            Text("Raus", maxLines = 1)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourcesStatusMobileTab(
+    isOnline: Boolean,
+    onRecheckNetwork: () -> Unit,
+    storagePath: String,
+    catalog: List<MediaItem>,
+    rejectedCount: Int,
+    onClearRejected: () -> Unit
+) {
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(bottom = 16.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
+                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("Speicher & Netzwerk", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Netzwerk: ${if (isOnline) "Verbunden" else "Offline"}",
+                        fontSize = 13.sp,
+                        color = if (isOnline) Color(0xFF34D399) else Color(0xFFFCA5A5)
+                    )
+                    Text("App-Speicher: $storagePath", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Kandidaten: ${catalog.count { it.workflowArea == WorkflowArea.REVIEW }} · " +
+                            "Bibliothek: ${catalog.count { it.workflowArea == WorkflowArea.LIBRARY }} · " +
+                            "Sendeliste: ${catalog.count { it.workflowArea == WorkflowArea.SEND_LIST }} · " +
+                            "Ausgeschlossen: $rejectedCount",
+                        fontSize = 12.sp,
+                        color = Color(0xFFE2E8F0)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onRecheckNetwork, modifier = Modifier.heightIn(min = 44.dp)) {
+                            Text("Netz prüfen")
+                        }
+                        if (rejectedCount > 0) {
+                            OutlinedButton(onClick = onClearRejected, modifier = Modifier.heightIn(min = 44.dp)) {
+                                Text("Ausschlüsse leeren")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text("Quellenübersicht", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        }
+
+        items(ProviderId.entries) { p ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
+                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(p.displayName, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                    Text(
+                        text = if (p.discoveryOnly) {
+                            "Discovery-only · Übernahme und Ausstrahlung technisch gesperrt"
+                        } else {
+                            "Aktiver Adapter · Übernahme nur als gesperrter Prüfkandidat"
+                        },
+                        fontSize = 12.sp,
+                        color = if (p.discoveryOnly) Color(0xFFFCA5A5) else Color(0xFF94A3B8)
+                    )
                 }
             }
         }
@@ -670,7 +1178,10 @@ private fun BroadcastTab(
 private fun CheckLine(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable { onChange(!checked) }
     ) {
         Checkbox(checked = checked, onCheckedChange = onChange)
         Text(text = label, fontSize = 13.sp, color = Color(0xFFE2E8F0))

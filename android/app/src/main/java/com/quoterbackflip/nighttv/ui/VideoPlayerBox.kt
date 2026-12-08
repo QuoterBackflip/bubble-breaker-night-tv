@@ -2,8 +2,9 @@ package com.quoterbackflip.nighttv.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,6 +21,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -30,23 +34,27 @@ import androidx.media3.ui.PlayerView
 fun VideoPlayerBox(
     streamUrl: String?,
     modifier: Modifier = Modifier,
+    autoPlay: Boolean = false,
+    cleanFeedMode: Boolean = false,
     onPlaybackEnded: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var playerError by remember(streamUrl) { mutableStateOf<String?>(null) }
 
     if (streamUrl.isNullOrBlank()) {
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .height(210.dp)
-                .background(Color(0xFF0A0E17)),
+                .aspectRatio(16f / 9f)
+                .background(Color(0xFF070A10)),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = "Keine direkte HTTPS-Videovorschau geladen",
                 color = Color(0xFF94A3B8),
-                fontSize = 13.sp
+                fontSize = 13.sp,
+                modifier = Modifier.padding(16.dp)
             )
         }
         return
@@ -56,8 +64,8 @@ fun VideoPlayerBox(
         ExoPlayer.Builder(context).build()
     }
 
-    DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
+    DisposableEffect(exoPlayer, lifecycleOwner) {
+        val playerListener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 playerError = "Videowiedergabe fehlgeschlagen (${error.errorCodeName}). Prüfe Verbindung oder Codec."
             }
@@ -68,43 +76,53 @@ fun VideoPlayerBox(
                 }
             }
         }
-        exoPlayer.addListener(listener)
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                exoPlayer.pause()
+            }
+        }
+        exoPlayer.addListener(playerListener)
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
         onDispose {
-            exoPlayer.removeListener(listener)
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            exoPlayer.removeListener(playerListener)
             exoPlayer.release()
         }
     }
 
-    LaunchedEffect(streamUrl) {
+    LaunchedEffect(streamUrl, autoPlay) {
         playerError = null
         exoPlayer.setMediaItem(ExoMediaItem.fromUri(streamUrl))
         exoPlayer.prepare()
-        exoPlayer.playWhenReady = false
+        exoPlayer.playWhenReady = autoPlay
     }
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .background(Color.Black)
+    ) {
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     player = exoPlayer
-                    useController = true
+                    useController = !cleanFeedMode
                 }
             },
             update = { view ->
                 if (view.player !== exoPlayer) {
                     view.player = exoPlayer
                 }
+                view.useController = !cleanFeedMode
             },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(220.dp)
+            modifier = Modifier.fillMaxSize()
         )
 
         if (playerError != null) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
+                    .fillMaxSize()
                     .background(Color(0xCC0B0F17))
                     .padding(16.dp),
                 contentAlignment = Alignment.Center
