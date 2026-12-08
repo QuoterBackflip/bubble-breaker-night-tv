@@ -26,7 +26,7 @@ const dataDir = process.env.DATA_DIR || path.join(root, "data");
 const mediaDir = path.join(dataDir, "media");
 const catalogPath = path.join(dataDir, "catalog.json");
 const playbackPath = path.join(dataDir, "playback.json");
-const port = Number(process.env.PORT || 4173);
+const port = Number(process.env.PORT || 3000);
 const mimeTypes = {
   ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
@@ -934,4 +934,4 @@ const server = http.createServer((req, res) => {
     else res.destroy();
   });
 });
-server.listen(port, "127.0.0.1", () => console.log(`Ego Placebo Bubble Breaker läuft auf http://127.0.0.1:${server.address().port}`));
+server.listen(port, process.env.HOST || "0.0.0.0", () => console.log(`Ego Placebo Bubble Breaker läuft auf http://127.0.0.1:${server.address().port}`));

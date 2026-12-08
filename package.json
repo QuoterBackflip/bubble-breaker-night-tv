@@ -5,7 +5,10 @@
   "description": "Local-first night stream prototype with a rights-gated media library.",
   "type": "module",
   "scripts": {
+    "dev": "node server.mjs",
     "start": "node server.mjs",
+    "build": "node -e \"import('node:fs').then(fs=>fs.mkdirSync('data',{recursive:true}))\" && node scripts/build-source-catalog.mjs && node scripts/generate-source-audit.mjs && node --check server.mjs",
+    "lint": "node --check server.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "engines": { "node": ">=20" }

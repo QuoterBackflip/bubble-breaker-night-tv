@@ -21,7 +21,9 @@ const researched = new Map([
   ["SRC-001", { classification: "aktiv verifiziert", evidence: references.archiveApi }],
   ["SRC-002", { classification: "aktiv verifiziert", evidence: references.commonsApi }],
   ["SRC-003", { classification: "aktiv Discovery-only", evidence: references.nasaAdapter }],
+  ["SRC-007", { classification: "aktiv verifiziert", evidence: references.archiveApi }],
   ["SRC-101", { classification: "aktiv verifiziert", evidence: references.cccMedia }],
+  ["SRC-102", { classification: "aktiv verifiziert", evidence: { url: "https://studio.blender.org/films/", evidence: "Blender Open Movies official films checked; film page cites CC BY 3.0 while API returns Unknown." } }],
   ["SRC-004", { classification: "integrierbar", evidence: references.locApi }],
   ["SRC-006", { classification: "ungeeignet", evidence: references.smithsonian }],
   ["SRC-070", { classification: "integrierbar", evidence: references.europeana }]

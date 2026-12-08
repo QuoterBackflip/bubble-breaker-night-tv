@@ -157,5 +157,43 @@ data[1].discovery={method:'MediaWiki Action API search + imageinfo/videoinfo met
 data[1].rights={licenseStatus:'Per-file license/rights metadata only; inspect file page and all embedded/third-party rights.',termsUrl:'https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use',termsStatus:'Wikimedia API terms recorded; file license varies by item.'};
 data[1].safeStreamReview={status:'not reviewed per asset',requirement:'Metadata filter plus complete human review of the specific full-length video and audio before any approval.'};
 data[1].review={catalogStatus:'verified-source',adapterStatus:'active-manual-rate-limited',testedAt:'2026-11-01',notes:'Existing adapter; query cap 100 metadata rows/start, per-source limiter, deduplication, all candidates blocked until item-level content/rights review.'};
-await writeFile(new URL('../data/source-catalog.json',import.meta.url),JSON.stringify({catalogVersion:1,targetSources:100,cataloguedCount:data.length,verifiedSourceCount:data.filter(x=>x.review.catalogStatus==='verified-source').length,activeAdapterCount:data.filter(x=>x.review.adapterStatus==='active-manual-rate-limited').length,updatedAt:'2026-11-01',policy:'Candidate rows are research leads, not integrations or rights clearance. Unverified URLs/endpoints/terms are explicitly pending.',sources:data},null,2)+'\n');
+data[2].discovery={method:'NASA Image and Video Library search + asset manifest API',apiFeedSearchUrl:'https://images-api.nasa.gov/search',metadataAndRuntime:'Live API verified; discovery-only until reliable per-item duration and upload timestamp exist.',directHttpsBrowserPlayback:'Direct HTTPS video/mp4 assets exist; broadcast disabled.'};
+data[2].rights={licenseStatus:'NASA media guidelines reserve third-party, identifiable-person and endorsement restrictions.',termsUrl:'https://www.nasa.gov/multimedia/guidelines/index.html',termsStatus:'NASA guidelines recorded; discovery-only.'};
+data[2].safeStreamReview={status:'discovery-only',requirement:'Discovery preview only; never staged or broadcast.'};
+data[2].review={catalogStatus:'verified-source',adapterStatus:'active-discovery-only',testedAt:'2026-11-02',notes:'Discovery-only adapter.'};
+data[6].discovery={method:'Internet Archive Advanced Search API (collection:prelinger) + item metadata API',apiFeedSearchUrl:'https://archive.org/advancedsearch.php',metadataAndRuntime:'Live API verified within collection:prelinger.',directHttpsBrowserPlayback:'Direct HTTPS archive.org/download links checked per item.'};
+data[6].rights={licenseStatus:'Per-item only within Prelinger collection; separate rights may apply to catalog descriptions.',termsUrl:'https://archive.org/about/terms.php',termsStatus:'Terms recorded; item rights remain individually checked.'};
+data[6].safeStreamReview={status:'not reviewed per asset',requirement:'Metadata filter plus full-length human review before approval.'};
+data[6].review={catalogStatus:'verified-source',adapterStatus:'active-manual-rate-limited',testedAt:'2026-11-02',notes:'Prelinger collection adapter.'};
+data.push(
+  {
+    id:'SRC-101',
+    name:'CCC media.ccc.de',
+    operator:'Chaos Computer Club',
+    url:'https://media.ccc.de',
+    contentType:'Conference recordings and lectures',
+    region:'Germany',
+    platform:'media.ccc.de',
+    discovery:{method:'CCC public events search API + event recordings API',apiFeedSearchUrl:'https://api.media.ccc.de/public/events/search',metadataAndRuntime:'API duration and release_date provided per recording.',directHttpsBrowserPlayback:'Direct HTTPS MP4 recordings verified with byte ranges.'},
+    rights:{licenseStatus:'No item-level license in API metadata (not a structured API field); inspect video or contact organizer.',termsUrl:'https://media.ccc.de/about.html',termsStatus:'CCC notes license is shown in individual recording or metadata.'},
+    safeStreamReview:{status:'not reviewed per asset',requirement:'Manual license, third-party, music and full content review required.'},
+    review:{catalogStatus:'verified-source',adapterStatus:'active-manual-rights-review',testedAt:'2026-11-02',notes:'CCC adapter.'}
+  },
+  {
+    id:'SRC-102',
+    name:'Blender Open Movies',
+    operator:'Blender Foundation / Blender Studio',
+    url:'https://studio.blender.org/films/',
+    contentType:'Open-source animated short films',
+    region:'Netherlands',
+    platform:'Blender Studio / PeerTube',
+    discovery:{method:'Blender Studio official films + PeerTube API',apiFeedSearchUrl:'https://video.blender.org/api/v1/videos',metadataAndRuntime:'Three official open movie titles checked with <20m short-film exception.',directHttpsBrowserPlayback:'Direct HTTPS MP4 streams verified.'},
+    rights:{licenseStatus:'Official film pages state CC BY 3.0 while video API says Unknown; film page and API field stored separately.',termsUrl:'https://studio.blender.org/films/',termsStatus:'Film page license evidence requires manual verification.'},
+    safeStreamReview:{status:'not reviewed per asset',requirement:'Manual rights and content review required.'},
+    review:{catalogStatus:'verified-source',adapterStatus:'active-manual-rights-review',testedAt:'2026-11-02',notes:'Blender Open Movies adapter.'}
+  }
+);
+const verifiedCount = data.filter(x=>x.review.catalogStatus==='verified-source').length;
+const broadcastCandidateCount = data.filter(x=>x.review.adapterStatus.startsWith('active-') && x.review.adapterStatus!=='active-discovery-only').length;
+await writeFile(new URL('../data/source-catalog.json',import.meta.url),JSON.stringify({catalogVersion:1,targetSources:data.length,cataloguedCount:data.length,verifiedSourceCount:verifiedCount,broadcastCandidateAdapterCount:broadcastCandidateCount,activeAdapterCount:data.filter(x=>x.review.adapterStatus==='active-manual-rate-limited').length,updatedAt:'2026-11-02',policy:'Candidate rows are research leads, not integrations or rights clearance. Unverified URLs/endpoints/terms are explicitly pending.',sources:data},null,2)+'\n');
 console.log(`wrote ${data.length} catalog entries`);

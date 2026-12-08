@@ -1,0 +1,5 @@
+{
+  "name": "Bubble Breaker Night TV",
+  "description": "Local-first night stream prototype with multi-source video discovery, rights-gated review workflow, and synchronized broadcast playback.",
+  "requestFramePermissions": []
+}
