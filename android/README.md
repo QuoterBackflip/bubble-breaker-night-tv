@@ -1,20 +1,27 @@
 # Bubble Breaker · Night-TV (Android)
 
-Smartphone-optimierte native Android-App (Kotlin + Jetpack Compose + Media3 ExoPlayer) im separaten Ordner `android/`, während die Node.js-Webanwendung im Projekt-Root unverändert erhalten bleibt.
+Smartphone-optimized native Android app (Kotlin + Jetpack Compose + Media3 ExoPlayer) in the separate `android/` folder. The Node.js web app in the repository root remains unchanged.
 
-## Architektur
-- **4-Tab-Daumennavigation:** `Suche`, `Prüfen`, `Sendung`, `Quellen`
-- **Suche & Lizenz-Filter:** „Überrasch mich!“, Freitextsuche, horizontal scrollbare Quellen-Chips und Lizenzfilter (`Klare Lizenz`, `Ohne ND`).
-- **Gesperrte Prüfung (`RightsGate.kt`):** Jede Übernahme startet als gesperrter Kandidat (`CANDIDATE`). NC-Lizenzen werden ausgeschlossen, NASA bleibt `Discovery-only`, und Twitch/Kick/Safe-Stream/Urheber- sowie Videoart-spezifische Rechte müssen ausdrücklich bestätigt werden.
-- **Lokaler Speicher (`AppDataStore.kt`):** Atomare JSON-Speicherung unter `context.filesDir/night-tv-data` (keine Speicherberechtigung nötig).
-- **Sendung & Clean-Feed (`VideoPlayerBox.kt`):** Media3 ExoPlayer mit 16:9-Ansicht, Stream-Qualitätswahl (<= 5 Mbit/s), Shuffle und Clean-Feed-Vollbildmodus für Screen-Cast/HDMI in OBS oder Meld Studio. Startet niemals selbst einen Twitch- oder Kick-Stream.
+## Architecture
 
-## Lokaler APK-Build
-Voraussetzungen: **JDK 17+**, **Android SDK (API 35, Build-Tools 35.0.0, Platform-Tools)**, **Gradle 8.9** (oder Android Studio).
+- **4-tab navigation:** `Search`, `Review`, `Show`, `Sources`.
+- **Search and license filters:** surprise me, text search, source chips and license filters.
+- **Rights review (`RightsGate.kt`):** every imported item starts as a blocked candidate. NC licenses are excluded, NASA remains discovery-only, and rights for streaming, safe URLs, creators and video types require explicit review.
+- **Local storage (`AppDataStore.kt`):** atomic JSON files under `context.filesDir/night-tv-data`; no storage permission is needed.
+- **Playback and clean feed (`VideoPlayerBox.kt`):** Media3 ExoPlayer with 16:9 video, stream quality selection (up to 5 Mbit/s), shuffle and a clean-feed fullscreen mode for screen casting or HDMI capture. It never starts a Twitch or Kick stream.
+
+## Build a debug APK
+
+Requirements: JDK 17 or newer, Android SDK Platform 36, and Android SDK Build Tools 35.0.0. Open this `android` folder in Android Studio and let SDK Manager install any missing components.
+
+On macOS or Linux, run:
 
 ```bash
-cd android
-gradle wrapper --gradle-version 8.9
-./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+./build-apk.sh
 ```
+
+On Windows, run `gradlew.bat assembleDebug` from this folder.
+
+The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The Gradle Wrapper pins Gradle 8.9, so a separate system Gradle installation is not needed. To force a clean rebuild on macOS or Linux, run `./build-apk.sh clean`.
+
+`local.properties` is machine-specific and must not be committed. Android Studio creates it when the project is opened; command-line builds can use `ANDROID_HOME` to point to the SDK.
