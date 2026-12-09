@@ -3,6 +3,9 @@ import { buildChaosBatchPlan, filterCurrentSearchResults, filterUnmanagedDiscove
 import { paginateReviewCandidates } from "/review-performance.mjs";
 import { getAutoRightsEvidence } from "/rights-evidence.mjs";
 import { PEERTUBE_INSTANCES } from "/peertube.mjs";
+import { evaluateVideoQuality, assessCccTimeliness } from "/quality-gate.mjs";
+import { resolveItemKey } from "/user-collections.mjs";
+import { formatRuntimeLabel } from "/night-program.mjs";
 
 document.documentElement.dataset.nightTvRuntime = "ready";
 
@@ -26,7 +29,137 @@ function loadChaosSession() {
   } catch { return null; }
 }
 const restoredChaos = loadChaosSession();
-const state = { catalog: [], queue: [], current: null, restoredPlayback: null, sessionId: "", triedPlaybackSources: new Set(), status: "stopped", error: "", temporarilyFailed: new Set(), votes: { skip: 0, keep: 0 }, minimumVotes: 3, voteTimer: null, ticker: null, startedAt: 0, discoveryResults: [], discoveryQuery: "", searchSessionId: restoredChaos?.searchSessionId || crypto.randomUUID(), discoverySelected: new Set(), chaosActive: restoredChaos?.active === true, chaosPaused: restoredChaos?.paused === true, chaosPlan: restoredChaos?.plan || [], chaosPlanIndex: restoredChaos?.index || 0, chaosPages: new Set(restoredChaos?.pageIds || []), chaosQualified: new Set(restoredChaos?.qualifiedIds || []), chaosStats: restoredChaos?.stats || { unknown: 0, outside: 0, excluded: 0, noRightsSignal: 0, unsupported: 0, duplicate: 0, failures: 0, staged: 0, irrelevant: 0, clusterCap: 0, regionCap: 0 }, chaosLastError: restoredChaos?.lastError || "", chaosBatches: restoredChaos?.batches || 0, chaosRunId: restoredChaos?.runId || crypto.randomUUID(), chaosRunLog: restoredChaos?.runLog || [], chaosHistory: loadDiscoveryHistory() };
+const WATCHLIST_BACKUP_KEY = "night-tv-watchlist-v1";
+const state = { catalog: [], queue: [], current: null, restoredPlayback: null, sessionId: "", triedPlaybackSources: new Set(), status: "stopped", error: "", temporarilyFailed: new Set(), votes: { skip: 0, keep: 0 }, minimumVotes: 3, voteTimer: null, ticker: null, startedAt: 0, discoveryResults: [], discoveryQuery: "", searchSessionId: restoredChaos?.searchSessionId || crypto.randomUUID(), discoverySelected: new Set(), chaosActive: restoredChaos?.active === true, chaosPaused: restoredChaos?.paused === true, chaosPlan: restoredChaos?.plan || [], chaosPlanIndex: restoredChaos?.index || 0, chaosPages: new Set(restoredChaos?.pageIds || []), chaosQualified: new Set(restoredChaos?.qualifiedIds || []), chaosStats: restoredChaos?.stats || { unknown: 0, outside: 0, excluded: 0, noRightsSignal: 0, unsupported: 0, duplicate: 0, failures: 0, staged: 0, irrelevant: 0, clusterCap: 0, regionCap: 0 }, chaosLastError: restoredChaos?.lastError || "", chaosBatches: restoredChaos?.batches || 0, chaosRunId: restoredChaos?.runId || crypto.randomUUID(), chaosRunLog: restoredChaos?.runLog || [], chaosHistory: loadDiscoveryHistory(), watchlist: [], watchlistKeys: new Set(), historyEntries: [], historyKind: "all", historyCounts: { all: 0, played: 0, discovered: 0, saved: 0, skipped: 0 }, nightProgram: null, sourceTuv: null, tuvBusy: false };
+
+function saveWatchlistBackup(items) {
+  try { localStorage.setItem(WATCHLIST_BACKUP_KEY, JSON.stringify(Array.isArray(items) ? items : [])); } catch {}
+}
+
+function loadWatchlistBackup() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(WATCHLIST_BACKUP_KEY) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+}
+
+function isItemStarred(item) {
+  const key = resolveItemKey(item);
+  return Boolean(key && state.watchlistKeys.has(key));
+}
+
+function buildCollectionPayload(item) {
+  return {
+    id: item.id || "",
+    pageId: item.pageId ? String(item.pageId) : "",
+    itemKey: resolveItemKey(item),
+    title: item.title || "",
+    thumbnailUrl: item.thumbnailUrl || item.previewUrl || "",
+    source: item.source || item.provider || "Unbekannte Quelle",
+    provider: item.provider || "",
+    pageUrl: item.pageUrl || item.originalPageUrl || item.commonsPageUrl || item.archivePageUrl || "",
+    directMediaUrl: item.directMediaUrl || "",
+    durationSeconds: item.durationSeconds ?? item.browserTechnicalMetadata?.durationSeconds ?? item.technicalMetadata?.durationSeconds ?? null,
+    publishedAt: item.publishedAt || item.workDate || "",
+    licenseName: item.licenseName || item.licenseId || "Nicht angegeben",
+    licenseUrl: item.licenseUrl || item.rightsEvidenceUrl || item.licenseEvidenceUrl || ""
+  };
+}
+
+async function recordClientHistory(item, kind) {
+  try {
+    await fetch("/api/history", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...buildCollectionPayload(item), kind })
+    });
+    await loadHistory();
+  } catch {}
+}
+
+function updateAllStarButtons() {
+  document.querySelectorAll(".star-button[data-item-key]").forEach(btn => {
+    const active = state.watchlistKeys.has(btn.dataset.itemKey);
+    btn.setAttribute("aria-pressed", String(active));
+    btn.textContent = active ? "★ Gemerkt" : "☆ Merken";
+  });
+}
+
+function createStarButton(item) {
+  const key = resolveItemKey(item);
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "button button-quiet star-button";
+  btn.dataset.itemKey = key;
+  const starred = isItemStarred(item);
+  btn.setAttribute("aria-pressed", String(starred));
+  btn.textContent = starred ? "★ Gemerkt" : "☆ Merken";
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      const response = await fetch("/api/watchlist/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ item: buildCollectionPayload(item) })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Merkliste konnte nicht aktualisiert werden.");
+      state.watchlist = Array.isArray(result.items) ? result.items : [];
+      state.watchlistKeys = new Set(state.watchlist.map(entry => entry.itemKey));
+      saveWatchlistBackup(state.watchlist);
+      updateAllStarButtons();
+      renderWatchlist();
+      await loadHistory();
+    } catch (error) {
+      $("#discovery-message").textContent = error.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  return btn;
+}
+
+function createQualityBlock(item) {
+  const quality = item.quality || evaluateVideoQuality(item);
+  const block = document.createElement("div");
+  block.className = `quality-block quality-${quality.level}`;
+  const head = document.createElement("div");
+  head.className = "quality-header";
+  const label = document.createElement("span");
+  label.className = "quality-label";
+  label.textContent = `Ampel: ${quality.label}`;
+  const score = document.createElement("span");
+  score.className = "quality-score";
+  score.textContent = `${quality.score}/${quality.maxScore} Kriterien · ${quality.legallyCleared ? "Rechte freigegeben" : "Rechte gesperrt"}`;
+  head.append(label, score);
+  const summary = document.createElement("small");
+  summary.className = "muted";
+  summary.textContent = `${quality.summary} ${quality.legalSeparationNote}`;
+  const details = document.createElement("details");
+  details.className = "quality-details";
+  const detailsSummary = document.createElement("summary");
+  detailsSummary.textContent = "8 Qualitätskriterien anzeigen";
+  const list = document.createElement("ul");
+  list.className = "quality-criteria-list";
+  for (const criterion of quality.criteria || []) {
+    const li = document.createElement("li");
+    li.dataset.ok = String(Boolean(criterion.ok));
+    li.textContent = `${criterion.ok ? "✓" : "○"} ${criterion.label}: ${criterion.detail}`;
+    list.append(li);
+  }
+  details.append(detailsSummary, list);
+  block.append(head, summary, details);
+  return block;
+}
+
+function createCccTimelinessBlock(item) {
+  const timeliness = item.quality?.cccTimeliness || assessCccTimeliness(item);
+  if (!timeliness) return null;
+  const note = document.createElement("p");
+  note.className = `timeliness-note${timeliness.isHistoricSoftwareWarning ? " is-historic-warning" : ""}`;
+  note.textContent = `CCC Aktualität (${timeliness.badgeText}): ${timeliness.summary}`;
+  return note;
+}
 $("#chaos-button").addEventListener("click", () => {
   $("#chaos-progress").textContent = "Suchlauf startet · verbinde die aktiven Quellen …";
   runChaosBatch();
@@ -161,6 +294,7 @@ async function loadCatalog() {
   updateCandidateCounts();
   renderCandidates();
   renderQueue();
+  loadNightProgram();
   if (["playing", "waiting"].includes(state.status)) {
     refillQueue();
     if (!state.current && state.queue.length) playNext();
@@ -265,6 +399,7 @@ function renderLibrary() {
       } catch (error) { removeVideo.disabled = false; $("#discovery-message").textContent = error.message; }
     });
     row.append(removeVideo);
+    row.append(createStarButton(item));
     list.append(row);
   }
     const approvedCount = playable.length;
@@ -359,9 +494,15 @@ function renderDiscoveryResults() {
         state.discoverySelected.delete(String(item.pageId));
         $("#discovery-message").textContent = "Treffer verworfen und für künftige Suchen ausgeblendet.";
         renderDiscoveryResults(); await loadCatalog();
+        recordClientHistory(item, "skipped");
       } catch (error) { $("#discovery-message").textContent = error.message; dismiss.disabled = false; }
     });
-    card.append(dismiss);
+    const cccNote = createCccTimelinessBlock(item);
+    if (cccNote) card.append(cccNote);
+    card.append(createQualityBlock(item));
+    const actionRow = document.createElement("div"); actionRow.className = "card-action-row";
+    actionRow.append(createStarButton(item), dismiss);
+    card.append(actionRow);
     list.append(card);
   }
   root.append(list);
@@ -441,6 +582,9 @@ function renderCandidates() {
       ? [item.nasaId ? "NASA Image and Video Library" : item.provider === "prelinger" ? "Prelinger Archives · Internet Archive" : item.provider === "opensource-movies" ? "Open Source Movies · IA CC/PD" : item.provider === "fedflix" ? "FedFlix / NARA · IA PD" : item.provider === "commons-cc" ? "Wikimedia Commons · CC-Filter" : item.blenderMovieId ? "Blender Open Movies" : item.archiveIdentifier ? "Internet Archive" : item.cccGuid ? "CCC media.ccc.de" : item.peerTubeUuid ? `PeerTube · ${new URL(item.peerTubeInstance).hostname}` : "Wikimedia Commons", item.genre, `Videoart: ${{ documentary: "Dokumentation", film: "Film", "music-video": "Musikvideo", reportage: "Reportage", lecture: "Vortrag", animation: "Animation", "live-recording": "Live-Mitschnitt", other: "Sonstiges", unknown: "Unbekannt" }[item.videoType || "unknown"] || "Unbekannt"}`, item.publishedAt ? `${item.publishedDateKind || "Upload-Datum"}: ${item.publishedAt}` : "Datum unbekannt · nicht als aktueller Upload gewertet", item.workDate ? `Werkdatum laut Internet Archive: ${item.workDate}` : "", `Urheber: ${item.creator || "nicht angegeben"}`, `Herkunftsland/Ort: ${item.country || "nicht angegeben"}`, `Sprache: ${item.descriptionLanguage || "nicht angegeben"}`, `Lizenz: ${item.licenseName || "nicht erkannt"}`, item.licenseUrl ? `Lizenzlink: ${item.licenseUrl}` : "Lizenzlink fehlt · bei CCC direkt im Video oder beim Veranstalter nachsehen", item.sourceLicenseLabel ? `API-Lizenzfeld: ${item.sourceLicenseLabel}` : "", item.usageTerms || "", `Attribution: ${item.attribution || item.credit || "nicht angegeben"}`, "Direktstream · kein Videodownload", formatBytes(item.size || item.originalSize), formatDuration(item.technicalMetadata?.durationSeconds ?? item.browserTechnicalMetadata?.durationSeconds ?? item.durationSeconds), item.browserTechnicalMetadata ? `${item.browserTechnicalMetadata.width}×${item.browserTechnicalMetadata.height} · Browserprüfung` : item.directSources?.length ? `${item.directSources.length} HTTPS-Qualitätsstufe(n)` : "Technik noch nicht geprüft", item.blockedReason].filter(Boolean).join(" · ")
       : [item.channel || "Kanal unbekannt", item.genre || "Thema unbekannt", item.discoverySource || "Quelle unbekannt", item.discoveryQuery ? "Suche: " + item.discoveryQuery : "", "ID " + item.youtubeId, "Aufrufe " + (details.views ?? "unbekannt"), "Länge " + (details.durationMinutes == null ? "unbekannt" : details.durationMinutes + " Min.")].filter(Boolean).join(" · ");
     card.append(heading, meta);
+    const cccNote = createCccTimelinessBlock(item);
+    if (cccNote) card.append(cccNote);
+    card.append(createQualityBlock(item));
     const safety = item.contentSafety || assessMetadataFallback(item);
     const safetyNote = document.createElement("p"); safetyNote.className = safety.state === "exclude" ? "legal-note error" : "legal-note";
     safetyNote.textContent = `Inhaltsfilter: ${safety.label || "Prüfung erforderlich"}. ${(safety.reasons || []).join(" · ")} Metadaten prüfen nur Text und Kategorien, keine Video- oder Tonszenen.`; card.append(safetyNote);
@@ -695,7 +839,7 @@ function renderCandidates() {
     reject.addEventListener("click", async () => {
       if (!window.confirm(`„${item.title}“ verwerfen? Der Eintrag wird aus der Ansicht genommen; seine ID bleibt zur Deduplizierung gespeichert.`)) return;
       reject.disabled = true;
-      try { await postWorkflow(item.id, "reject"); await loadCatalog(); }
+      try { await postWorkflow(item.id, "reject"); await loadCatalog(); recordClientHistory(item, "skipped"); }
       catch (error) { reject.disabled = false; if (actionNotice) actionNotice.textContent = error.message; }
     });
     const remove = document.createElement("button"); remove.type = "button"; remove.className = "button button-quiet"; remove.textContent = "Löschen";
@@ -706,7 +850,9 @@ function renderCandidates() {
       try { await postWorkflow(item.id, "delete", { confirmed: true }); await loadCatalog(); }
       catch (error) { remove.disabled = false; if (actionNotice) actionNotice.textContent = error.message; }
     });
-    card.append(reject, remove);
+    const reviewActions = document.createElement("div"); reviewActions.className = "card-action-row";
+    reviewActions.append(createStarButton(item), reject, remove);
+    card.append(reviewActions);
     list.append(card);
   }
   if (pageCount > 1) {
@@ -1121,7 +1267,7 @@ async function runChaosBatch() {
     archiveChaosRun("restarted");
     state.searchSessionId = crypto.randomUUID(); state.discoveryResults = []; state.discoverySelected.clear(); renderDiscoveryResults();
     state.chaosActive = true;
-    state.chaosPlan = buildChaosBatchPlan([], selectedDiscoverySources(), { videoType: "all" });
+    state.chaosPlan = buildChaosBatchPlan([], selectedDiscoverySources(), { videoType: "all", surpriseRotation: true, recentTopics: state.chaosHistory.topics });
     state.chaosPlanIndex = 0; state.chaosPages = new Set(); state.chaosQualified.clear();
     state.chaosStats = { unknown: 0, outside: 0, excluded: 0, noRightsSignal: 0, unsupported: 0, duplicate: 0, failures: 0, staged: 0, irrelevant: 0, clusterCap: 0, regionCap: 0 }; state.chaosLastError = "";
     state.chaosBatches = 0; state.chaosRunId = crypto.randomUUID(); state.chaosRunLog = []; state.discoverySelected.clear(); state.discoveryResults = [];
@@ -1322,5 +1468,444 @@ async function initialize() {
     state.status = "error"; state.error = error.message; renderPlaybackState();
     $("#discovery-message").textContent = "Der lokale Server ist nicht erreichbar."; $("#discovery-message").classList.add("error");
   }
+  setupNavigation();
+  await Promise.all([loadWatchlist(), loadHistory(), loadSourceTuv()]);
 }
+
+function setupNavigation() {
+  const buttons = document.querySelectorAll(".v2-nav-btn[data-jump-section]");
+  buttons.forEach(button => {
+    button.addEventListener("click", () => {
+      buttons.forEach(btn => btn.classList.remove("is-active"));
+      button.classList.add("is-active");
+      const targetKey = button.dataset.jumpSection;
+      if (targetKey === "surprise") {
+        const discover = document.querySelector('.main-section[data-section-id="discover"]');
+        if (discover) discover.open = true;
+        $("#chaos-title")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        $("#chaos-button")?.focus();
+        return;
+      }
+      const section = document.querySelector(`.main-section[data-section-id="${targetKey}"]`);
+      if (section) {
+        section.open = true;
+        section.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+  });
+}
+
+async function loadWatchlist() {
+  try {
+    const response = await fetch("/api/watchlist", { cache: "no-store" });
+    if (!response.ok) throw new Error("Merkliste nicht ladbar");
+    const payload = await response.json();
+    state.watchlist = Array.isArray(payload.items) ? payload.items : [];
+    saveWatchlistBackup(state.watchlist);
+  } catch {
+    state.watchlist = loadWatchlistBackup();
+  }
+  state.watchlistKeys = new Set(state.watchlist.map(entry => entry.itemKey));
+  updateAllStarButtons();
+  renderWatchlist();
+}
+
+function renderWatchlist() {
+  const root = $("#watchlist-list");
+  const countEl = $("#watchlist-count");
+  if (!root || !countEl) return;
+  countEl.textContent = `${state.watchlist.length} gemerkt`;
+  root.replaceChildren();
+  if (!state.watchlist.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "Noch keine Fundstücke gemerkt. Tippe bei einem Video auf „☆ Merken“.";
+    root.append(empty);
+    return;
+  }
+  for (const entry of state.watchlist) {
+    const card = document.createElement("article");
+    card.className = "watchlist-card";
+    const head = document.createElement("div");
+    head.className = "watchlist-card-head";
+    if (entry.thumbnailUrl) {
+      const thumb = document.createElement("img");
+      thumb.className = "watchlist-thumb";
+      thumb.src = entry.thumbnailUrl;
+      thumb.alt = `Vorschaubild: ${entry.title}`;
+      thumb.loading = "lazy";
+      head.append(thumb);
+    }
+    const copy = document.createElement("div");
+    copy.className = "watchlist-card-copy";
+    const title = entry.pageUrl ? document.createElement("a") : document.createElement("strong");
+    if (entry.pageUrl) {
+      title.href = entry.pageUrl;
+      title.target = "_blank";
+      title.rel = "noopener noreferrer";
+    }
+    title.textContent = entry.title;
+    const meta = document.createElement("small");
+    meta.className = "muted";
+    const savedAtLabel = entry.savedAt ? new Date(entry.savedAt).toLocaleString("de-DE") : "unbekannt";
+    meta.textContent = [
+      `Quelle: ${entry.source || "Unbekannt"}`,
+      `Länge: ${formatDuration(entry.durationSeconds)}`,
+      entry.publishedAt ? `Datum: ${entry.publishedAt}` : "Datum unbekannt",
+      `Lizenz: ${entry.licenseName || "Nicht angegeben"}`,
+      `Gemerkt: ${savedAtLabel}`
+    ].join(" · ");
+    copy.append(title, meta);
+    if (entry.licenseUrl) {
+      const lic = document.createElement("a");
+      lic.href = entry.licenseUrl;
+      lic.target = "_blank";
+      lic.rel = "noopener noreferrer";
+      lic.textContent = "Lizenzhinweis öffnen";
+      copy.append(lic);
+    }
+    head.append(copy);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button button-quiet star-button";
+    remove.setAttribute("aria-pressed", "true");
+    remove.textContent = "★ Aus Merkliste entfernen";
+    remove.addEventListener("click", async () => {
+      remove.disabled = true;
+      try {
+        const res = await fetch("/api/watchlist/toggle", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ item: entry })
+        });
+        const payload = await res.json();
+        if (res.ok) {
+          state.watchlist = Array.isArray(payload.items) ? payload.items : [];
+          state.watchlistKeys = new Set(state.watchlist.map(item => item.itemKey));
+          saveWatchlistBackup(state.watchlist);
+          updateAllStarButtons();
+          renderWatchlist();
+        }
+      } finally {
+        remove.disabled = false;
+      }
+    });
+    card.append(head, remove);
+    root.append(card);
+  }
+}
+
+async function loadHistory(kind = state.historyKind) {
+  state.historyKind = kind || "all";
+  try {
+    const response = await fetch(`/api/history?kind=${encodeURIComponent(state.historyKind)}`, { cache: "no-store" });
+    if (!response.ok) return;
+    const payload = await response.json();
+    state.historyEntries = Array.isArray(payload.entries) ? payload.entries : [];
+    state.historyCounts = payload.counts || state.historyCounts;
+    renderHistory();
+  } catch {}
+}
+
+function renderHistory() {
+  const root = $("#history-list");
+  const countEl = $("#history-count");
+  if (!root || !countEl) return;
+  const counts = state.historyCounts || {};
+  countEl.textContent = `${counts.all || 0} Einträge`;
+  const labels = {
+    all: `Alle (${counts.all || 0})`,
+    played: `Abgespielt (${counts.played || 0})`,
+    discovered: `Gefunden (${counts.discovered || 0})`,
+    saved: `Gespeichert (${counts.saved || 0})`,
+    skipped: `Übersprungen (${counts.skipped || 0})`
+  };
+  document.querySelectorAll(".history-tab[data-history-kind]").forEach(tab => {
+    const kind = tab.dataset.historyKind;
+    tab.textContent = labels[kind] || kind;
+    tab.classList.toggle("is-active", kind === state.historyKind);
+  });
+  root.replaceChildren();
+  if (!state.historyEntries.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "Für diesen Filter liegen noch keine Verlaufseinträge vor.";
+    root.append(empty);
+    return;
+  }
+  const kindNames = { played: "Abgespielt", discovered: "Gefunden", saved: "Gespeichert", skipped: "Übersprungen" };
+  for (const entry of state.historyEntries) {
+    const card = document.createElement("article");
+    card.className = "history-card";
+    const kindLabel = document.createElement("span");
+    kindLabel.className = "history-kind-label";
+    kindLabel.textContent = `${kindNames[entry.kind] || entry.kind} · ${entry.timestamp ? new Date(entry.timestamp).toLocaleString("de-DE") : ""}`;
+    const title = entry.pageUrl ? document.createElement("a") : document.createElement("strong");
+    if (entry.pageUrl) {
+      title.href = entry.pageUrl;
+      title.target = "_blank";
+      title.rel = "noopener noreferrer";
+    }
+    title.textContent = entry.title;
+    const meta = document.createElement("small");
+    meta.className = "muted";
+    meta.textContent = `${entry.source || "Unbekannte Quelle"} · ${formatDuration(entry.durationSeconds)}${entry.licenseName ? ` · Lizenz: ${entry.licenseName}` : ""}`;
+    card.append(kindLabel, title, meta);
+    root.append(card);
+  }
+}
+
+document.querySelectorAll(".history-tab[data-history-kind]").forEach(tab => {
+  tab.addEventListener("click", () => loadHistory(tab.dataset.historyKind));
+});
+
+async function loadNightProgram() {
+  try {
+    const response = await fetch("/api/night-program", { cache: "no-store" });
+    if (!response.ok) return;
+    const payload = await response.json();
+    state.nightProgram = payload.program || null;
+    state.nightProgramSkipped = Array.isArray(payload.skippedIds) ? payload.skippedIds : [];
+    renderNightProgram();
+  } catch {}
+}
+
+function renderNightProgram() {
+  const list = $("#night-program-list");
+  const countChip = $("#night-program-count");
+  const summaryEl = $("#night-program-summary");
+  const categoriesEl = $("#night-program-categories");
+  const prepareBtn = $("#night-program-prepare");
+  const resetSkipsBtn = $("#night-program-reset-skips");
+  if (!list || !countChip || !summaryEl || !categoriesEl) return;
+
+  const program = state.nightProgram;
+  const skippedCount = state.nightProgramSkipped?.length || 0;
+  if (resetSkipsBtn) resetSkipsBtn.hidden = skippedCount === 0;
+
+  list.replaceChildren();
+  if (!program || !program.items?.length) {
+    countChip.textContent = "0 Videos · 0 Min.";
+    if (prepareBtn) prepareBtn.disabled = true;
+    summaryEl.textContent = program?.reviewCandidatesCount
+      ? `Noch kein Video rechtlich freigegeben (${program.reviewCandidatesCount} Kandidat(en) warten unter „Gefundene Videos“).`
+      : "Noch keine freigegebenen Videos für das Nachtprogramm vorhanden.";
+    categoriesEl.textContent = "";
+    const li = document.createElement("li");
+    li.className = "queue-empty";
+    li.textContent = "Sobald Videos in „Gefundene Videos“ vollständig geprüft und freigegeben wurden, stellt das Nachtprogramm hier eine gemischte Reihenfolge zusammen.";
+    list.append(li);
+    return;
+  }
+
+  if (prepareBtn) prepareBtn.disabled = false;
+  countChip.textContent = `${program.items.length} Videos · ${program.totalDurationFormatted}`;
+  summaryEl.textContent = `Gesamtlaufzeit: ${program.totalDurationFormatted} · Nächstes Video: ${program.nextItem?.title || "–"}${program.preparedNext ? ` · Danach vorbereitet: ${program.preparedNext.title}` : ""}`;
+  categoriesEl.textContent = `Kategorien-Mix: ${(program.categorySummary || []).map(c => `${c.category} (${c.count})`).join(" · ")}`;
+
+  for (const item of program.items) {
+    const li = document.createElement("li");
+    li.className = "night-program-item";
+    const top = document.createElement("div");
+    top.className = "night-program-item-top";
+    const left = document.createElement("div");
+    const order = document.createElement("span");
+    order.className = "night-program-order";
+    order.textContent = `#${item.programOrder} · ${item.programCategory}`;
+    const title = document.createElement("strong");
+    title.textContent = item.title;
+    left.append(order, document.createElement("br"), title);
+
+    const status = document.createElement("span");
+    status.className = "approved";
+    status.textContent = `${formatRuntimeLabel(item.durationSeconds)} · ${item.unseen ? "Ungesehen" : "Bereits gesehen"}`;
+    top.append(left, status);
+
+    const meta = document.createElement("small");
+    meta.className = "muted";
+    meta.textContent = `${item.source || item.provider}${item.publishedAt ? ` · Datum: ${item.publishedAt}` : ""} · ${item.quality?.shortLabel || "Ampel"}`;
+
+    const actions = document.createElement("div");
+    actions.className = "card-action-row";
+    const skipBtn = document.createElement("button");
+    skipBtn.type = "button";
+    skipBtn.className = "button button-quiet";
+    skipBtn.textContent = "Überspringen / Entfernen";
+    skipBtn.addEventListener("click", async () => {
+      skipBtn.disabled = true;
+      try {
+        const res = await fetch("/api/night-program/skip", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: item.id })
+        });
+        const payload = await res.json();
+        if (res.ok) {
+          state.nightProgram = payload.program;
+          state.nightProgramSkipped = payload.skippedIds || [];
+          renderNightProgram();
+          await loadHistory();
+        }
+      } finally {
+        skipBtn.disabled = false;
+      }
+    });
+    actions.append(createStarButton(item), skipBtn);
+    li.append(top, meta, actions);
+    list.append(li);
+  }
+}
+
+$("#night-program-refresh")?.addEventListener("click", () => loadNightProgram());
+$("#night-program-reset-skips")?.addEventListener("click", async () => {
+  const res = await fetch("/api/night-program/skip", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: "reset", reset: true })
+  });
+  if (res.ok) {
+    const payload = await res.json();
+    state.nightProgram = payload.program;
+    state.nightProgramSkipped = payload.skippedIds || [];
+    renderNightProgram();
+  }
+});
+$("#night-program-prepare")?.addEventListener("click", async () => {
+  const btn = $("#night-program-prepare");
+  const summaryEl = $("#night-program-summary");
+  if (!btn) return;
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/night-program/prepare-next", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const payload = await res.json();
+    if (!res.ok) throw new Error(payload.error || "Nachtprogramm konnte nicht geladen werden.");
+    await loadCatalog();
+    if (summaryEl) summaryEl.textContent = `Nachtprogramm in die Playlist geladen (${payload.order?.length || 0} freigegebene Videos). Starte über „Start“ in der Streamsteuerung.`;
+  } catch (error) {
+    if (summaryEl) summaryEl.textContent = error.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+async function loadSourceTuv() {
+  try {
+    const res = await fetch("/api/source-tuv", { cache: "no-store" });
+    if (!res.ok) return;
+    state.sourceTuv = await res.json();
+    renderSourceTuv();
+  } catch {}
+}
+
+function renderSourceTuv() {
+  const root = $("#source-tuv-list");
+  const summaryChip = $("#source-tuv-summary");
+  if (!root || !summaryChip) return;
+  const sources = state.sourceTuv?.sources || [];
+  const workingCount = sources.filter(s => s.status === "working").length;
+  const partialCount = sources.filter(s => s.status === "partial").length;
+  const failingCount = sources.filter(s => s.status === "failing").length;
+  summaryChip.textContent = state.sourceTuv?.updatedAt
+    ? `${workingCount} OK · ${partialCount} Teilweise · ${failingCount} Fehler`
+    : "Noch nicht geprüft";
+
+  root.replaceChildren();
+  const checkLabels = {
+    connection: "Verbindung",
+    search: "Suche",
+    usableResults: "Brauchbare Treffer",
+    mediaLinksReachable: "Videolink erreichbar",
+    metadataComplete: "Metadaten",
+    datesPresent: "Veröffentlichungsdatum",
+    licenseInfoPresent: "Lizenzinformationen",
+    directPlaybackPossible: "Direktwiedergabe"
+  };
+
+  for (const src of sources) {
+    const card = document.createElement("article");
+    card.className = "tuv-card";
+    const head = document.createElement("div");
+    head.className = "tuv-card-head";
+    const titleWrap = document.createElement("div");
+    const name = document.createElement("strong");
+    name.textContent = src.name;
+    const cat = document.createElement("small");
+    cat.className = "muted";
+    cat.textContent = ` · ${src.category || ""}`;
+    titleWrap.append(name, cat);
+    const status = document.createElement("span");
+    status.className = "tuv-status";
+    status.dataset.status = src.status;
+    status.textContent = src.statusLabel;
+    head.append(titleWrap, status);
+
+    const checklist = document.createElement("ul");
+    checklist.className = "tuv-checks";
+    for (const [key, label] of Object.entries(checkLabels)) {
+      const li = document.createElement("li");
+      const val = src.checks?.[key];
+      li.dataset.check = val === true ? "true" : val === false ? "false" : "pending";
+      li.textContent = `${val === true ? "✓" : val === false ? "✗" : "·"} ${label}`;
+      checklist.append(li);
+    }
+
+    const meta = document.createElement("small");
+    meta.className = "muted";
+    meta.textContent = src.checkedAt
+      ? `Geprüft: ${new Date(src.checkedAt).toLocaleString("de-DE")} (${src.durationMs || 0} ms)${src.sampleTitle ? ` · Stichprobe: „${src.sampleTitle}“` : ""}`
+      : "Noch kein Prüflauf ausgeführt.";
+
+    const notes = document.createElement("small");
+    notes.className = "muted";
+    notes.textContent = (src.notes || []).join(" · ");
+
+    const testBtn = document.createElement("button");
+    testBtn.type = "button";
+    testBtn.className = "button button-quiet";
+    testBtn.disabled = state.tuvBusy;
+    testBtn.textContent = "Quelle einzeln prüfen";
+    testBtn.addEventListener("click", () => runTuvCheck(src.id));
+
+    card.append(head, checklist, meta, notes, testBtn);
+    root.append(card);
+  }
+}
+
+async function runTuvCheck(sourceId = "all") {
+  const msg = $("#tuv-status-message");
+  const allBtn = $("#tuv-check-all");
+  state.tuvBusy = true;
+  if (allBtn) allBtn.disabled = true;
+  renderSourceTuv();
+  if (msg) {
+    msg.classList.remove("error");
+    msg.textContent = sourceId === "all"
+      ? "Quellen-TÜV prüft alle Videoquellen nacheinander (bitte kurz warten) …"
+      : `Quellen-TÜV prüft ${sourceId} …`;
+  }
+  try {
+    const res = await fetch("/api/source-tuv/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source: sourceId, probeMedia: true })
+    });
+    const payload = await res.json();
+    if (!res.ok) throw new Error(payload.error || "Quellen-TÜV fehlgeschlagen.");
+    state.sourceTuv = payload;
+    if (msg) msg.textContent = sourceId === "all" ? "Alle Quellen wurden geprüft." : `Prüfung für ${sourceId} abgeschlossen.`;
+  } catch (error) {
+    if (msg) {
+      msg.classList.add("error");
+      msg.textContent = error.message;
+    }
+  } finally {
+    state.tuvBusy = false;
+    if (allBtn) allBtn.disabled = false;
+    renderSourceTuv();
+  }
+}
+
+$("#tuv-check-all")?.addEventListener("click", () => runTuvCheck("all"));
+
 initialize();
+

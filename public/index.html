@@ -5,13 +5,21 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101116">
   <title>Ego Placebo Bubble Breaker · Night-TV</title>
-  <link rel="stylesheet" href="/style.css?v=mobile-cc-sources-1">
+  <link rel="stylesheet" href="/style.css?v=v2-night-tv-1">
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="/" aria-label="Ego Placebo Bubble Breaker Startseite"><span class="brand-mark">EP</span><span>EGO PLACEBO <b>· NIGHT-TV</b></span></a>
     <a class="broadcast-link" href="/broadcast" target="_blank" rel="noopener">Broadcast-Ansicht ↗</a>
   </header>
+  <nav class="v2-nav" aria-label="Bereiche">
+    <button type="button" class="v2-nav-btn is-active" data-jump-section="discover">Entdecken</button>
+    <button type="button" class="v2-nav-btn" data-jump-section="surprise">Überrasch mich!</button>
+    <button type="button" class="v2-nav-btn" data-jump-section="night-program">Nachtprogramm</button>
+    <button type="button" class="v2-nav-btn" data-jump-section="watchlist">Merkliste</button>
+    <button type="button" class="v2-nav-btn" data-jump-section="history">Verlauf</button>
+    <button type="button" class="v2-nav-btn" data-jump-section="source-tuv">Quellen-TÜV</button>
+  </nav>
   <main>
     <section class="intro"><div><div class="eyebrow">NIGHT-TV · VIDEO-DISCOVERY</div><h1>Entdecke dein<br><em>Nachtprogramm.</em></h1></div><p>Ein Klick durchsucht alle aktiven Quellen. Neue Funde landen zuerst in deiner Prüfliste.</p></section>
 
@@ -51,7 +59,53 @@
       </details>
     </div>
 
+    <details id="night-program-panel" class="panel night-program-panel main-section" data-section-id="night-program" open>
+      <summary class="section-heading main-section-heading"><div><div class="eyebrow">4 · NACHTPROGRAMM</div><h2>Automatisches Nachtprogramm</h2><p class="muted">Abwechslungsreiche Reihenfolge aus freigegebenen Videos verschiedener Kategorien.</p></div><span id="night-program-count" class="count-chip">0 Videos · 0 Min.</span></summary>
+      <div class="v2-section-body">
+        <div class="v2-toolbar">
+          <button id="night-program-refresh" class="button button-quiet" type="button">Neu zusammenstellen</button>
+          <button id="night-program-prepare" class="button button-primary" type="button">Nächstes Video vorbereiten &amp; laden</button>
+          <button id="night-program-reset-skips" class="button button-quiet" type="button" hidden>Übersprungene zurücksetzen</button>
+        </div>
+        <p id="night-program-summary" class="form-message" role="status"></p>
+        <p id="night-program-categories" class="muted"></p>
+        <ol id="night-program-list" class="night-program-list"></ol>
+        <p class="legal-note">Im Nachtprogramm laufen ausschließlich Videos mit bestätigter Inhalts- und Rechtefreigabe. Eine grüne Qualitätsampel schaltet niemals automatisch frei.</p>
+      </div>
+    </details>
 
+    <details id="watchlist-panel" class="panel watchlist-panel main-section" data-section-id="watchlist" open>
+      <summary class="section-heading main-section-heading"><div><div class="eyebrow">5 · MERKLISTE</div><h2>Merkliste &amp; Fundstücke</h2><p class="muted">Mit dem Stern gespeicherte Videos bleiben lokal und dauerhaft erhalten.</p></div><span id="watchlist-count" class="count-chip">0 gemerkt</span></summary>
+      <div class="v2-section-body">
+        <div id="watchlist-list" class="watchlist-list"></div>
+      </div>
+    </details>
+
+    <details id="history-panel" class="panel history-panel main-section" data-section-id="history">
+      <summary class="section-heading main-section-heading"><div><div class="eyebrow">6 · VERLAUF</div><h2>Verlaufsliste</h2><p class="muted">Bereits abgespielte, gefundene, gespeicherte und übersprungene Videos.</p></div><span id="history-count" class="count-chip">0 Einträge</span></summary>
+      <div class="v2-section-body">
+        <div id="history-filters" class="history-tabs" role="tablist" aria-label="Verlaufsfilter">
+          <button type="button" class="button button-quiet history-tab is-active" data-history-kind="all">Alle (0)</button>
+          <button type="button" class="button button-quiet history-tab" data-history-kind="played">Abgespielt (0)</button>
+          <button type="button" class="button button-quiet history-tab" data-history-kind="discovered">Gefunden (0)</button>
+          <button type="button" class="button button-quiet history-tab" data-history-kind="saved">Gespeichert (0)</button>
+          <button type="button" class="button button-quiet history-tab" data-history-kind="skipped">Übersprungen (0)</button>
+        </div>
+        <div id="history-list" class="history-list"></div>
+      </div>
+    </details>
+
+    <details id="source-tuv-panel" class="panel tuv-panel main-section" data-section-id="source-tuv">
+      <summary class="section-heading main-section-heading"><div><div class="eyebrow">7 · QUELLEN-TÜV</div><h2>Quellen-TÜV (Diagnose)</h2><p class="muted">Prüft Erreichbarkeit, Suche, Treffer, Metadaten, Daten, Lizenzhinweise und Wiedergabe einzeln.</p></div><span id="source-tuv-summary" class="count-chip">Noch nicht geprüft</span></summary>
+      <div class="v2-section-body">
+        <div class="v2-toolbar">
+          <button id="tuv-check-all" class="button button-primary" type="button">Alle Quellen prüfen</button>
+          <span class="muted">Keine Quelle wird bei vorübergehenden Fehlern automatisch gelöscht.</span>
+        </div>
+        <p id="tuv-status-message" class="form-message" role="status"></p>
+        <div id="source-tuv-list" class="tuv-grid"></div>
+      </div>
+    </details>
 
     <details class="panel preview-panel main-section" data-section-id="preview"><summary><span><b>Player-Vorschau und simulierte Abstimmung</b><small>Lokale Wiedergabe · kein öffentlicher Stream</small></span><span class="count-chip">Vorschau</span></summary>
       <section class="player-card" aria-label="Videoplayer"><div class="screen-wrap"><video id="player" controls playsinline preload="metadata"></video><div id="credit-line" class="credit-line" aria-live="polite"></div><div id="screen-empty" class="screen-empty"><div class="orbit"><span></span><span></span><span></span></div><p id="empty-title">Der Nachtstream wartet</p><small id="empty-copy">Füge freigegebene Videos hinzu, um loszulegen.</small></div><div class="screen-overlay"><span class="live-pill"><i></i> LOKALE SIMULATION</span><span id="elapsed">00:00</span></div></div><div class="now-playing"><div class="now-copy"><div class="eyebrow">JETZT IM PLAYER</div><h2 id="now-title">Noch nichts ausgewählt</h2><div id="now-meta" class="muted">Wartet auf den Start</div></div></div><div class="vote-panel"><div class="vote-heading"><div><span class="eyebrow">SIMULIERTER CHAT</span><h3>Video überspringen?</h3></div><span id="vote-status" class="vote-status">Noch kein Stream</span></div><div class="vote-track"><div id="vote-fill"></div></div><div class="vote-stats"><span><b id="skip-count">0</b> überspringen</span><span><b id="keep-count">0</b> weiterschauen</span><span>Minimum <b id="minimum-count">3</b> Stimmen</span></div><div class="vote-controls"><button id="skip-vote" class="button button-quiet" disabled>Simulierte Stimme: Skip</button><button id="keep-vote" class="button button-quiet" disabled>Simulierte Stimme: Weiter</button><span id="vote-note">Der echte Chat ist noch nicht verbunden.</span></div></div></section>
@@ -71,6 +125,6 @@
       if (status) { status.textContent = `Suchlauf-Fehler: ${event.reason?.message || event.reason || "Unbekannter Fehler"}`; status.classList.add("error"); }
     });
   </script>
-  <script type="module" src="/app.js?v=mobile-cc-sources-1"></script>
+  <script type="module" src="/app.js?v=v2-night-tv-1"></script>
 </body>
 </html>

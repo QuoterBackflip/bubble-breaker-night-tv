@@ -19,6 +19,10 @@ import { isNonCommercialLicense } from "./src/license-policy.mjs";
 import { getAutoRightsEvidence } from "./src/rights-evidence.mjs";
 import { canStageDiscoveryDuration, classifyDiscoveryDuration, rememberKnownDiscoveryPage } from "./src/discovery-state.mjs";
 import { classifyVideoType, VIDEO_TYPES, videoTypeLabel } from "./src/video-taxonomy.mjs";
+import { evaluateVideoQuality } from "./src/quality-gate.mjs";
+import { buildNightProgram } from "./src/night-program.mjs";
+import { defaultTuvReport, runAllSourceTuvChecks, runSourceTuvCheck, TUV_SOURCES } from "./src/source-tuv.mjs";
+import { filterHistoryEntries, HISTORY_KINDS, normalizeHistory, normalizeWatchlist, recordHistoryEntry, resolveItemKey, toggleWatchlistItem } from "./src/user-collections.mjs";
 import { resolvePlaybackPosition } from "./public/playback-sync.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -26,6 +30,10 @@ const dataDir = process.env.DATA_DIR || path.join(root, "data");
 const mediaDir = path.join(dataDir, "media");
 const catalogPath = path.join(dataDir, "catalog.json");
 const playbackPath = path.join(dataDir, "playback.json");
+const watchlistPath = path.join(dataDir, "watchlist.json");
+const historyPath = path.join(dataDir, "history.json");
+const sourceTuvPath = path.join(dataDir, "source-tuv.json");
+const nightProgramPath = path.join(dataDir, "night-program.json");
 const port = Number(process.env.PORT || 3000);
 const mimeTypes = {
   ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -90,8 +98,70 @@ await migrateLegacyCatalog();
 
 
 let discoveryRunning = false;
+let tuvRunning = false;
 let discoveryRecords = new Map();
 const discoverySearchLimiter = createSearchRateLimiter();
+
+async function readJsonOrDefault(filePath, fallback) {
+  try {
+    return JSON.parse(await fs.readFile(filePath, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return fallback;
+    throw error;
+  }
+}
+
+let collectionsMutation = Promise.resolve();
+function serializeCollections(action) {
+  const result = collectionsMutation.then(action, action);
+  collectionsMutation = result.catch(() => {});
+  return result;
+}
+
+async function loadWatchlist() {
+  return normalizeWatchlist(await readJsonOrDefault(watchlistPath, []));
+}
+async function saveWatchlist(items) {
+  const normalized = normalizeWatchlist(items);
+  await fs.writeFile(watchlistPath, `${JSON.stringify(normalized, null, 2)}\n`, "utf8");
+  return normalized;
+}
+async function loadHistory() {
+  return normalizeHistory(await readJsonOrDefault(historyPath, []));
+}
+async function saveHistory(entries) {
+  const normalized = normalizeHistory(entries);
+  await fs.writeFile(historyPath, `${JSON.stringify(normalized, null, 2)}\n`, "utf8");
+  return normalized;
+}
+async function appendHistory(entry) {
+  return serializeCollections(async () => {
+    const entries = await loadHistory();
+    return saveHistory(recordHistoryEntry(entries, entry));
+  });
+}
+async function loadSourceTuv() {
+  const saved = await readJsonOrDefault(sourceTuvPath, null);
+  const base = defaultTuvReport();
+  if (!saved || !Array.isArray(saved.sources)) return base;
+  const byId = new Map(saved.sources.map(src => [src.id, src]));
+  return {
+    updatedAt: saved.updatedAt || null,
+    sources: base.sources.map(src => byId.get(src.id) || src)
+  };
+}
+async function saveSourceTuv(report) {
+  await fs.writeFile(sourceTuvPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  return report;
+}
+async function loadNightProgramState() {
+  const saved = await readJsonOrDefault(nightProgramPath, { skippedIds: [] });
+  return { skippedIds: Array.isArray(saved?.skippedIds) ? saved.skippedIds.filter(id => typeof id === "string") : [] };
+}
+async function saveNightProgramState(state) {
+  await fs.writeFile(nightProgramPath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+  return state;
+}
 let playbackState = { status: "stopped", updatedAt: new Date().toISOString(), error: "", itemId: null, currentTime: 0 };
 let playbackOrder = [];
 let playbackShuffle = false;
@@ -191,7 +261,137 @@ async function handle(req, res) {
   }
   if (url.pathname === "/api/catalog" && req.method === "GET") {
     const items = await loadCatalog();
-    return sendJson(res, 200, items.map(({ file, ...item }) => ({ ...item, hasLocalFile: Boolean(file), playable: canPlay({ ...item, file }) })));
+    return sendJson(res, 200, items.map(({ file, ...item }) => {
+      const hasLocalFile = Boolean(file);
+      const playable = canPlay({ ...item, file });
+      return { ...item, hasLocalFile, playable, quality: evaluateVideoQuality({ ...item, hasLocalFile }) };
+    }));
+  }
+  if (url.pathname === "/api/watchlist" && req.method === "GET") {
+    const items = await loadWatchlist();
+    return sendJson(res, 200, { items });
+  }
+  if (url.pathname === "/api/watchlist/toggle" && req.method === "POST") {
+    const body = await readJsonBody(req, 32 * 1024);
+    let candidate = body?.item && typeof body.item === "object" ? body.item : null;
+    if (!candidate && typeof body?.id === "string") {
+      const catalog = await loadCatalog();
+      const found = catalog.find(entry => entry.id === body.id);
+      if (found) candidate = { ...found, pageUrl: found.originalPageUrl || found.commonsPageUrl || found.archivePageUrl };
+    }
+    if (!candidate) return sendJson(res, 400, { error: "Ungültiger Eintrag für die Merkliste." });
+    return serializeCollections(async () => {
+      const current = await loadWatchlist();
+      const result = toggleWatchlistItem(current, candidate);
+      await saveWatchlist(result.items);
+      if (result.saved) {
+        const currentHistory = await loadHistory();
+        await saveHistory(recordHistoryEntry(currentHistory, { ...result.item, kind: "saved" }));
+      }
+      return sendJson(res, 200, { ok: true, saved: result.saved, item: result.item, items: result.items });
+    });
+  }
+  if (url.pathname === "/api/history" && req.method === "GET") {
+    const kind = String(url.searchParams.get("kind") || "all");
+    if (kind !== "all" && !HISTORY_KINDS.includes(kind)) return sendJson(res, 400, { error: "Unbekannter Verlaufsfilter." });
+    const all = await loadHistory();
+    const counts = {
+      all: all.length,
+      played: all.filter(entry => entry.kind === "played").length,
+      discovered: all.filter(entry => entry.kind === "discovered").length,
+      saved: all.filter(entry => entry.kind === "saved").length,
+      skipped: all.filter(entry => entry.kind === "skipped").length
+    };
+    return sendJson(res, 200, { kind, entries: filterHistoryEntries(all, kind), counts });
+  }
+  if (url.pathname === "/api/history" && req.method === "POST") {
+    const body = await readJsonBody(req, 16 * 1024);
+    if (!HISTORY_KINDS.includes(body?.kind)) return sendJson(res, 400, { error: "Ungültiger Verlaufstyp." });
+    const entries = await appendHistory(body);
+    return sendJson(res, 200, { ok: true, entries });
+  }
+  if (url.pathname === "/api/night-program" && req.method === "GET") {
+    const [catalog, history, npState] = await Promise.all([loadCatalog(), loadHistory(), loadNightProgramState()]);
+    const playedIds = new Set(history.filter(entry => entry.kind === "played" && entry.catalogId).map(entry => entry.catalogId));
+    const program = buildNightProgram(catalog, { playedIds, skippedIds: npState.skippedIds });
+    return sendJson(res, 200, { program, skippedIds: npState.skippedIds });
+  }
+  if (url.pathname === "/api/night-program/skip" && req.method === "POST") {
+    const body = await readJsonBody(req, 8 * 1024);
+    const id = boundedText(body?.id, 80);
+    if (!id) return sendJson(res, 400, { error: "Video-ID erforderlich." });
+    const reset = body?.reset === true;
+    return serializeCollections(async () => {
+      const npState = await loadNightProgramState();
+      const catalog = await loadCatalog();
+      const target = catalog.find(entry => entry.id === id);
+      if (reset) {
+        npState.skippedIds = [];
+      } else {
+        if (!npState.skippedIds.includes(id)) npState.skippedIds.push(id);
+        if (target) {
+          const hist = await loadHistory();
+          await saveHistory(recordHistoryEntry(hist, { ...target, kind: "skipped", pageUrl: target.originalPageUrl || target.commonsPageUrl || target.archivePageUrl }));
+        }
+      }
+      await saveNightProgramState(npState);
+      const history = await loadHistory();
+      const playedIds = new Set(history.filter(entry => entry.kind === "played" && entry.catalogId).map(entry => entry.catalogId));
+      const program = buildNightProgram(catalog, { playedIds, skippedIds: npState.skippedIds });
+      return sendJson(res, 200, { ok: true, program, skippedIds: npState.skippedIds });
+    });
+  }
+  if (url.pathname === "/api/night-program/prepare-next" && req.method === "POST") {
+    return serializePlayback(async () => {
+      const [catalog, history, npState] = await Promise.all([loadCatalog(), loadHistory(), loadNightProgramState()]);
+      const playedIds = new Set(history.filter(entry => entry.kind === "played" && entry.catalogId).map(entry => entry.catalogId));
+      const program = buildNightProgram(catalog, { playedIds, skippedIds: npState.skippedIds });
+      if (!program.items.length) return sendJson(res, 409, { error: "Keine freigegebenen Videos für das Nachtprogramm verfügbar." });
+      const catalogById = new Map(catalog.map(item => [item.id, item]));
+      let changed = false;
+      for (const entry of program.items) {
+        const item = catalogById.get(entry.id);
+        if (item && canPlay(item) && item.workflowArea === "library") {
+          item.workflowArea = "send-list";
+          item.sendListAddedAt = item.sendListAddedAt || new Date().toISOString();
+          changed = true;
+        }
+      }
+      if (changed) await saveCatalog(catalog);
+      playbackOrder = program.items.map(entry => entry.id).filter(id => id !== playbackState.itemId);
+      await savePlayback();
+      return sendJson(res, 200, { ok: true, order: playbackOrder, program });
+    });
+  }
+  if (url.pathname === "/api/source-tuv" && req.method === "GET") {
+    return sendJson(res, 200, await loadSourceTuv());
+  }
+  if (url.pathname === "/api/source-tuv/check" && req.method === "POST") {
+    if (tuvRunning) return sendJson(res, 409, { error: "Ein Quellen-TÜV-Lauf ist bereits aktiv." });
+    const body = await readJsonBody(req, 8 * 1024).catch(() => ({}));
+    const requestedSource = boundedText(body?.source || "all", 60);
+    const probeMedia = body?.probeMedia !== false;
+    if (requestedSource !== "all" && !TUV_SOURCES.some(src => src.id === requestedSource)) {
+      return sendJson(res, 400, { error: "Unbekannte Videoquelle für den Quellen-TÜV." });
+    }
+    tuvRunning = true;
+    try {
+      const current = await loadSourceTuv();
+      if (requestedSource === "all") {
+        const report = await runAllSourceTuvChecks(fetch, { probeMedia, delayMs: 250 });
+        await saveSourceTuv(report);
+        return sendJson(res, 200, report);
+      }
+      const checked = await runSourceTuvCheck(requestedSource, fetch, { probeMedia });
+      const nextReport = {
+        updatedAt: new Date().toISOString(),
+        sources: current.sources.map(src => src.id === requestedSource ? checked : src)
+      };
+      await saveSourceTuv(nextReport);
+      return sendJson(res, 200, nextReport);
+    } finally {
+      tuvRunning = false;
+    }
   }
   if (url.pathname === "/api/discovery-sources" && req.method === "GET") {
     const catalog = JSON.parse(await fs.readFile(path.join(root, "data", "source-catalog.json"), "utf8"));
@@ -337,16 +537,19 @@ async function handle(req, res) {
         const archivePrefix = entry => entry.provider === "prelinger" ? "prelinger" : entry.provider === "opensource-movies" ? "osm" : entry.provider === "fedflix" ? "fedflix" : "ia";
         const known = new Set(items.flatMap(item => [item.archiveIdentifier ? `${archivePrefix(item)}:${item.archiveIdentifier}` : item.commonsPageId ? String(item.commonsPageId) : "", item.sourceSha1 ? `sha1:${String(item.sourceSha1).toLowerCase()}` : ""].filter(Boolean)));
         const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
-        return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes: 1, resultCap: limit, funnel: found.funnel, results: records.map(record => ({
-          pageId: record.pageId, provider: source, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.fileUrl, sha1: record.sha1, creator: record.creator, videoType: record.videoType,
-          country: record.country || "Nicht angegeben", language: record.language || "Nicht angegeben", description: record.description,
-          categories: record.categories, contentLabels: [], contentSafety: record.contentSafety, licenseName: record.licenseName,
-          licenseUrl: record.licenseUrl, attribution: record.attribution, durationSeconds: record.durationSeconds,
-          size: record.size, mime: record.mime, technicallyEligible: record.technicallyEligible, rightsSignalEligible: record.rightsSignalEligible,
-          publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, archivePublishedAt: record.archivePublishedAt, workDate: record.workDate,
-          alreadyAdded: known.has(record.pageId) || Boolean(record.sha1 && known.has(`sha1:${record.sha1.toLowerCase()}`)), discoveryDisposition: "", durationState: classifyDiscoveryDuration(record.durationSeconds),
-          durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude"
-        })), hiddenCount: found.filter(record => known.has(record.pageId)).length });
+        return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes: 1, resultCap: limit, funnel: found.funnel, results: records.map(record => {
+          const dto = {
+            pageId: record.pageId, provider: source, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.fileUrl, sha1: record.sha1, creator: record.creator, videoType: record.videoType,
+            country: record.country || "Nicht angegeben", language: record.language || "Nicht angegeben", description: record.description,
+            categories: record.categories, contentLabels: [], contentSafety: record.contentSafety, licenseName: record.licenseName,
+            licenseUrl: record.licenseUrl, attribution: record.attribution, durationSeconds: record.durationSeconds,
+            size: record.size, mime: record.mime, technicallyEligible: record.technicallyEligible, rightsSignalEligible: record.rightsSignalEligible,
+            publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, archivePublishedAt: record.archivePublishedAt, workDate: record.workDate,
+            alreadyAdded: known.has(record.pageId) || Boolean(record.sha1 && known.has(`sha1:${record.sha1.toLowerCase()}`)), discoveryDisposition: "", durationState: classifyDiscoveryDuration(record.durationSeconds),
+            durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude"
+          };
+          return { ...dto, quality: evaluateVideoQuality(dto) };
+        }), hiddenCount: found.filter(record => known.has(record.pageId)).length });
       }
       if (source === "blender-open-movies") {
         const found = await searchBlenderOpenMovies(query, fetch, { limit });
@@ -356,7 +559,10 @@ async function handle(req, res) {
         const known = new Set(items.map(item => item.blenderMovieId ? `blender:${item.blenderMovieId}` : "").filter(Boolean));
         const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
         return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes: 1, resultCap: limit, sourceErrors: found.sourceErrors || [],
-          results: records.map(record => ({ pageId: record.pageId, provider: source, blenderMovieId: record.blenderMovieId, peerTubeUuid: record.peerTubeUuid, peerTubeInstance: record.peerTubeInstance, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl, mime: record.mime, creator: record.creator, attribution: record.attribution, videoType: record.videoType, description: record.description, categories: record.categories, contentSafety: record.contentSafety, licenseName: record.licenseName, licenseId: record.licenseId, licenseUrl: record.licenseUrl, rightsEvidenceUrl: record.rightsEvidenceUrl, sourceLicenseLabel: record.sourceLicenseLabel, usageTerms: record.usageTerms, blockedReason: record.blockedReason, durationSeconds: record.durationSeconds, technicallyEligible: record.technicallyEligible, rightsSignalEligible: record.rightsSignalEligible, publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, durationState: classifyDiscoveryDuration(record.durationSeconds), durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude", alreadyAdded: known.has(record.pageId) })) });
+          results: records.map(record => {
+            const dto = { pageId: record.pageId, provider: source, blenderMovieId: record.blenderMovieId, peerTubeUuid: record.peerTubeUuid, peerTubeInstance: record.peerTubeInstance, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl, mime: record.mime, creator: record.creator, attribution: record.attribution, videoType: record.videoType, description: record.description, categories: record.categories, contentSafety: record.contentSafety, licenseName: record.licenseName, licenseId: record.licenseId, licenseUrl: record.licenseUrl, rightsEvidenceUrl: record.rightsEvidenceUrl, sourceLicenseLabel: record.sourceLicenseLabel, usageTerms: record.usageTerms, blockedReason: record.blockedReason, durationSeconds: record.durationSeconds, technicallyEligible: record.technicallyEligible, rightsSignalEligible: record.rightsSignalEligible, publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, durationState: classifyDiscoveryDuration(record.durationSeconds), durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude", alreadyAdded: known.has(record.pageId) };
+            return { ...dto, quality: evaluateVideoQuality(dto) };
+          }) });
       }
       if (source === "nasa") {
         const found = await searchNasaVideos(query, fetch, { limit, page });
@@ -366,12 +572,15 @@ async function handle(req, res) {
         const known = new Set(items.map(item => item.nasaId ? `nasa:${item.nasaId}` : "").filter(Boolean));
         const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
         return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes: 1, resultCap: limit,
-        results: records.map(record => ({ pageId: record.pageId, provider: source, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl,
-            creator: record.creator, videoType: record.videoType, country: record.country, language: record.language, description: record.description,
-            categories: record.categories, contentLabels: [], contentSafety: record.contentSafety, licenseName: record.licenseName, licenseUrl: record.licenseUrl,
-            attribution: record.attribution, durationSeconds: record.durationSeconds, size: null, mime: record.mime, technicallyEligible: record.technicallyEligible, rightsSignalEligible: false,
-            publishedAt: "", publishedDateKind: record.publishedDateKind, workDate: record.workDate, discoveryOnly: record.discoveryOnly,
-            mediaSourceState: record.mediaSourceState, discoveryDisposition: "", durationState: classifyDiscoveryDuration(record.durationSeconds), durationFits: durationFitsDiscovery(record.durationSeconds), alreadyAdded: known.has(record.pageId) })) ,
+        results: records.map(record => {
+            const dto = { pageId: record.pageId, provider: source, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl,
+              creator: record.creator, videoType: record.videoType, country: record.country, language: record.language, description: record.description,
+              categories: record.categories, contentLabels: [], contentSafety: record.contentSafety, licenseName: record.licenseName, licenseUrl: record.licenseUrl,
+              attribution: record.attribution, durationSeconds: record.durationSeconds, size: null, mime: record.mime, technicallyEligible: record.technicallyEligible, rightsSignalEligible: false,
+              publishedAt: "", publishedDateKind: record.publishedDateKind, workDate: record.workDate, discoveryOnly: record.discoveryOnly,
+              mediaSourceState: record.mediaSourceState, discoveryDisposition: "", durationState: classifyDiscoveryDuration(record.durationSeconds), durationFits: durationFitsDiscovery(record.durationSeconds), alreadyAdded: known.has(record.pageId) };
+            return { ...dto, quality: evaluateVideoQuality(dto) };
+          }) ,
           hiddenCount: found.filter(record => known.has(record.pageId)).length,
           note: "NASA-Funde ohne direkte offizielle MP4-Quelle bleiben informative Discovery-Einträge. MP4-Treffer können technisch geprüft werden, bleiben aber bis zum konkreten Rechtebeleg sowie Bild-/Ton- und Plattformprüfung gesperrt." });
       }
@@ -383,13 +592,16 @@ async function handle(req, res) {
         const known = new Set(items.map(item => item.cccGuid ? `ccc:${item.cccGuid}` : "").filter(Boolean));
         const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
         return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes: 1, resultCap: limit, funnel: found.funnel,
-          results: records.map(record => ({ pageId: record.pageId, provider: source, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl,
-            creator: record.creator, videoType: record.videoType, country: record.country, language: record.language, description: record.description,
-            categories: record.categories, contentLabels: [], contentSafety: record.contentSafety, licenseName: record.licenseName, licenseUrl: "",
-            attribution: record.attribution, durationSeconds: record.durationSeconds, size: record.size, mime: record.mime, technicallyEligible: true,
-            rightsSignalEligible: false, publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, discoveryOnly: false,
-            discoveryDisposition: "", durationState: classifyDiscoveryDuration(record.durationSeconds),
-            durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude", alreadyAdded: known.has(record.pageId) })),
+          results: records.map(record => {
+            const dto = { pageId: record.pageId, provider: source, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl,
+              creator: record.creator, videoType: record.videoType, country: record.country, language: record.language, description: record.description,
+              categories: record.categories, contentLabels: [], contentSafety: record.contentSafety, licenseName: record.licenseName, licenseUrl: "",
+              attribution: record.attribution, durationSeconds: record.durationSeconds, size: record.size, mime: record.mime, technicallyEligible: true,
+              rightsSignalEligible: false, publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, discoveryOnly: false,
+              discoveryDisposition: "", durationState: classifyDiscoveryDuration(record.durationSeconds),
+              durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude", alreadyAdded: known.has(record.pageId) };
+            return { ...dto, quality: evaluateVideoQuality(dto) };
+          }),
           hiddenCount: found.filter(record => known.has(record.pageId)).length,
           note: "CCC-Treffer bleiben bis zur individuellen Rechte- und Inhaltsprüfung gesperrt. Die Lizenz steht nicht in der API; sie muss im konkreten Video oder beim Veranstalter belegt werden." });
       }
@@ -401,14 +613,17 @@ async function handle(req, res) {
         const known = new Set(items.map(item => item.peerTubePageId || (item.peerTubeInstance && item.peerTubeUuid ? `pt:${new URL(item.peerTubeInstance).hostname}:${item.peerTubeUuid}` : "")).filter(Boolean));
         const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
         return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes: 1, resultCap: limit,
-          sourceErrors: found.sourceErrors || [], results: records.map(record => ({ pageId: record.pageId, provider: source, peerTubeUuid: record.peerTubeUuid,
-            peerTubeInstance: record.peerTubeInstance, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl, mime: record.mime,
-            creator: record.creator, attribution: record.attribution, videoType: record.videoType, country: record.country, language: record.language,
-            description: record.description, categories: record.categories, contentLabels: record.contentLabels, contentSafety: record.contentSafety,
-            licenseName: record.licenseName, licenseId: record.licenseId, licenseUrl: "", blockedReason: record.blockedReason,
-            durationSeconds: record.durationSeconds, technicallyEligible: record.technicallyEligible, rightsSignalEligible: record.rightsSignalEligible,
-            publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, discoveryOnly: false, durationState: classifyDiscoveryDuration(record.durationSeconds),
-            durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude", alreadyAdded: known.has(record.pageId) })) });
+          sourceErrors: found.sourceErrors || [], results: records.map(record => {
+            const dto = { pageId: record.pageId, provider: source, peerTubeUuid: record.peerTubeUuid,
+              peerTubeInstance: record.peerTubeInstance, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl, mime: record.mime,
+              creator: record.creator, attribution: record.attribution, videoType: record.videoType, country: record.country, language: record.language,
+              description: record.description, categories: record.categories, contentLabels: record.contentLabels, contentSafety: record.contentSafety,
+              licenseName: record.licenseName, licenseId: record.licenseId, licenseUrl: "", blockedReason: record.blockedReason,
+              durationSeconds: record.durationSeconds, technicallyEligible: record.technicallyEligible, rightsSignalEligible: record.rightsSignalEligible,
+              publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, discoveryOnly: false, durationState: classifyDiscoveryDuration(record.durationSeconds),
+              durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude", alreadyAdded: known.has(record.pageId) };
+            return { ...dto, quality: evaluateVideoQuality(dto) };
+          }) });
       }
       const found = await searchCommons(query, fetch, { limit, passes, page, fillQualified: true, ccRestreamOnly: source === "commons-cc" });
       for (const record of found.filter(record => record.pageId)) discoveryRecords.set(String(record.pageId), { ...record, provider: source, discoveryQuery: query });
@@ -416,21 +631,24 @@ async function handle(req, res) {
       const items = await loadCatalog();
       const known = new Map(items.filter(item => item.commonsPageId).map(item => [String(item.commonsPageId), item]));
       const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
-      return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes, resultCap: limit * passes, funnel: found.funnel, results: records.map(record => ({
-        pageId: record.pageId, provider: source, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.fileUrl, sha1: record.sha1, videoType: record.videoType,
-        creator: record.creator, country: record.country || "Nicht angegeben",
-        language: record.descriptionLanguage || "Nicht angegeben", description: record.description,
-        categories: record.categories, contentLabels: record.contentLabels, contentSafety: record.contentSafety,
-        licenseName: record.licenseName || "Nicht angegeben", licenseUrl: record.licenseUrl,
-        attribution: record.attribution || record.credit || "Nicht angegeben",
-        durationSeconds: record.durationSeconds, size: record.size, mime: record.mime,
-        publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind,
-        technicallyEligible: record.technicallyEligible, rightsSignalEligible: record.rightsSignalEligible,
-        alreadyAdded: known.has(String(record.pageId)),
-        discoveryDisposition: known.get(String(record.pageId))?.discoveryDisposition || (known.get(String(record.pageId))?.status === "approved" ? "used" : known.has(String(record.pageId)) ? "taken" : ""),
-        durationState: classifyDiscoveryDuration(record.durationSeconds),
-        durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude"
-      })), hiddenCount: found.filter(record => known.has(String(record.pageId))).length });
+      return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes, resultCap: limit * passes, funnel: found.funnel, results: records.map(record => {
+        const dto = {
+          pageId: record.pageId, provider: source, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.fileUrl, sha1: record.sha1, videoType: record.videoType,
+          creator: record.creator, country: record.country || "Nicht angegeben",
+          language: record.descriptionLanguage || "Nicht angegeben", description: record.description,
+          categories: record.categories, contentLabels: record.contentLabels, contentSafety: record.contentSafety,
+          licenseName: record.licenseName || "Nicht angegeben", licenseUrl: record.licenseUrl,
+          attribution: record.attribution || record.credit || "Nicht angegeben",
+          durationSeconds: record.durationSeconds, size: record.size, mime: record.mime,
+          publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind,
+          technicallyEligible: record.technicallyEligible, rightsSignalEligible: record.rightsSignalEligible,
+          alreadyAdded: known.has(String(record.pageId)),
+          discoveryDisposition: known.get(String(record.pageId))?.discoveryDisposition || (known.get(String(record.pageId))?.status === "approved" ? "used" : known.has(String(record.pageId)) ? "taken" : ""),
+          durationState: classifyDiscoveryDuration(record.durationSeconds),
+          durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude"
+        };
+        return { ...dto, quality: evaluateVideoQuality(dto) };
+      }), hiddenCount: found.filter(record => known.has(String(record.pageId))).length });
     } finally { discoveryRunning = false; }
   }
   if (url.pathname === "/api/discover/stage" && req.method === "POST") {
@@ -588,6 +806,10 @@ async function handle(req, res) {
         results.push({ pageId, id, title: item.title, outcome: item.directStreamState, blockedReason: item.blockedReason });
       }
       await saveCatalog(items);
+      for (const staged of results.filter(entry => entry.id)) {
+        const stagedItem = items.find(entry => entry.id === staged.id);
+        if (stagedItem) await appendHistory({ ...stagedItem, kind: "discovered", pageUrl: stagedItem.originalPageUrl || stagedItem.commonsPageUrl || stagedItem.archivePageUrl });
+      }
       return sendJson(res, 200, { selected: ids.length, results, note: "Es wurden nur Metadaten und direkte Video-URLs übernommen, keine Mediendateien heruntergeladen. Alle Funde bleiben bis zur dokumentierten Einzelprüfung gesperrt." });
     } finally { discoveryRunning = false; }
   }
@@ -659,6 +881,7 @@ async function handle(req, res) {
     item.playCount = Math.min(1_000_000, (Number(item.playCount) || 0) + 1);
     item.workflowArea = "library";
     await saveCatalog(items);
+    await appendHistory({ ...item, kind: "played", pageUrl: item.originalPageUrl || item.commonsPageUrl || item.archivePageUrl });
     return sendJson(res, 200, { ok: true, discoveryDisposition: item.commonsPageId || item.archiveIdentifier || item.cccGuid || item.peerTubeUuid || item.blenderMovieId ? "used" : "" });
   }
   if (playbackErrorMatch && req.method === "POST") {
@@ -924,7 +1147,7 @@ async function handle(req, res) {
     res.end(body);
     return;
   }
-  if (["/peertube.mjs", "/nasa.mjs", "/blender-open-movies.mjs", "/license-policy.mjs", "/safe-stream-filter.mjs", "/rights-evidence.mjs"].includes(url.pathname) && req.method === "GET") {
+  if (["/peertube.mjs", "/nasa.mjs", "/blender-open-movies.mjs", "/license-policy.mjs", "/safe-stream-filter.mjs", "/rights-evidence.mjs", "/quality-gate.mjs", "/night-program.mjs", "/video-taxonomy.mjs", "/user-collections.mjs"].includes(url.pathname) && req.method === "GET") {
     const moduleName = path.basename(url.pathname);
     const body = await fs.readFile(path.join(root, "src", moduleName));
     res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" });

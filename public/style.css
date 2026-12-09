@@ -1493,3 +1493,371 @@ footer {
     height: 220px;
   }
 }
+
+/* Version 2.0: Navigation, Qualitätsampel, CCC Aktualität, Nachtprogramm, Merkliste, Verlauf, Quellen-TÜV */
+.v2-nav {
+  max-width: 1160px;
+  margin: 12px auto 0;
+  padding: 0 2px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.v2-nav-btn {
+  min-height: var(--touch-min);
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font: 600 12px var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color .15s, color .15s, background .15s;
+}
+
+.v2-nav-btn:hover,
+.v2-nav-btn:focus-visible {
+  border-color: var(--lime);
+  color: var(--text);
+}
+
+.v2-nav-btn.is-active {
+  background: #23281d;
+  border-color: var(--lime);
+  color: var(--lime);
+}
+
+.v2-section-body {
+  display: grid;
+  gap: 12px;
+  padding-top: 12px;
+}
+
+.v2-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.night-program-panel,
+.watchlist-panel,
+.history-panel,
+.tuv-panel {
+  margin-top: 12px;
+}
+
+.quality-block {
+  border-left: 3px solid var(--line);
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #121319;
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.quality-block.quality-green {
+  border-left-color: #9ae65e;
+}
+
+.quality-block.quality-yellow {
+  border-left-color: #f4c261;
+}
+
+.quality-block.quality-red {
+  border-left-color: #ff7888;
+}
+
+.quality-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.quality-label {
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.quality-green .quality-label {
+  color: #c8fa72;
+}
+
+.quality-yellow .quality-label {
+  color: #ffd37a;
+}
+
+.quality-red .quality-label {
+  color: #ff94a2;
+}
+
+.quality-score {
+  font: 11px var(--mono);
+  color: var(--muted);
+}
+
+.quality-details summary {
+  cursor: pointer;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.quality-criteria-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.quality-criteria-list li[data-ok="true"] {
+  color: #d6efc0;
+}
+
+.timeliness-note {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border-left: 3px solid var(--violet);
+  background: #171624;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #e4ddff;
+}
+
+.timeliness-note.is-historic-warning {
+  border-left-color: #f4c261;
+  background: #231e14;
+  color: #ffe2a8;
+}
+
+.star-button {
+  min-height: var(--touch-min);
+  padding: 8px 12px;
+  border-color: var(--line);
+}
+
+.star-button[aria-pressed="true"] {
+  border-color: #f4c261;
+  color: #ffd983;
+  background: #282214;
+}
+
+.card-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.night-program-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.night-program-item {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  background: #14151c;
+  display: grid;
+  gap: 8px;
+}
+
+.night-program-item-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.night-program-order {
+  font: 700 11px var(--mono);
+  color: var(--lime);
+}
+
+.watchlist-list,
+.history-list {
+  display: grid;
+  gap: 10px;
+}
+
+.watchlist-card,
+.history-card,
+.tuv-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  background: #14151c;
+  display: grid;
+  gap: 8px;
+}
+
+.watchlist-card-head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.watchlist-thumb {
+  width: 96px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  flex: none;
+  background: #08090d;
+}
+
+.watchlist-card-copy {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 4px;
+}
+
+.watchlist-card-copy a,
+.history-card a {
+  color: var(--text);
+  font-weight: 700;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.history-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.history-tab.is-active {
+  border-color: var(--lime);
+  color: var(--lime);
+  background: #23281d;
+}
+
+.history-kind-label {
+  font: 700 11px var(--mono);
+  color: var(--violet);
+}
+
+.tuv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 10px;
+}
+
+.tuv-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.tuv-status {
+  font: 700 11px var(--mono);
+}
+
+.tuv-status[data-status="working"] {
+  color: var(--lime);
+}
+
+.tuv-status[data-status="partial"] {
+  color: #ffd37a;
+}
+
+.tuv-status[data-status="failing"] {
+  color: #ff94a2;
+}
+
+.tuv-status[data-status="untested"] {
+  color: var(--muted);
+}
+
+.tuv-checks {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tuv-checks li[data-check="true"] {
+  color: #d6efc0;
+}
+
+.tuv-checks li[data-check="false"] {
+  color: #ff9da8;
+}
+
+@media (max-width: 1220px) {
+  .v2-nav {
+    margin: 12px 20px 0;
+    padding: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .topbar {
+    position: static;
+  }
+
+  .v2-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    margin: 0;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    background: #101116f5;
+    border-top: 1px solid var(--line);
+    backdrop-filter: blur(10px);
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 6px;
+  }
+
+  .v2-nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .v2-nav-btn {
+    flex: 0 0 auto;
+    min-height: 44px;
+    padding: 8px 12px;
+    font-size: 12px;
+  }
+
+  main {
+    padding-bottom: calc(72px + env(safe-area-inset-bottom));
+  }
+
+  .tuv-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .watchlist-card-head {
+    flex-direction: column;
+  }
+
+  .watchlist-thumb {
+    width: 100%;
+    height: 140px;
+  }
+}
+

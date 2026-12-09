@@ -131,6 +131,14 @@ export function filterCurrentSearchResults(results, sessionId) {
 
 const ALLOWED_DISCOVERY_SOURCES = ["commons", "commons-cc", "internet-archive", "opensource-movies", "fedflix", "prelinger", "blender-open-movies", "nasa", "ccc-media", "peertube"];
 
+const SURPRISE_TOPIC_DECK = [
+  "documentary", "science", "astronomy", "animation", "computer", "cryptography",
+  "archive", "silent film", "feature film", "nature", "railway", "architecture",
+  "electronics", "music", "ocean", "history", "retrocomputing", "space",
+  "physics", "festival", "observatory", "wildlife", "cinema", "technology",
+  "Dokumentation", "Wissenschaft", "Technik", "Weltraum"
+];
+
 export function buildChaosBatchPlan(topics, sources = ["commons", "internet-archive"]) {
   // Preserve the old call shape for stored clients. Keep each query to one
   // ordinary term: the public indexes do not share a reliable OR-query syntax.
@@ -153,6 +161,48 @@ export function buildChaosBatchPlan(topics, sources = ["commons", "internet-arch
   const defaultBySource = { commons: "documentary", "commons-cc": "documentary", "internet-archive": "film", "opensource-movies": "documentary", fedflix: "documentary", prelinger: "film", "blender-open-movies": "animation", nasa: "video", "ccc-media": "lecture", peertube: "documentary" };
   const tiers = [];
   if (theme) tiers.push({ tier: 0, label: "Themenfeld · enge Suche", queries: sourceList.map(source => ({ source, query: `${theme} ${videoType === "all" ? (defaultBySource[source] || variants[0]) : variants[0]}`.slice(0, 320) })) });
+
+  if (options.surpriseRotation === true && !theme && videoType === "all") {
+    const recentTopics = Array.isArray(options.recentTopics) ? options.recentTopics : [];
+    const deck = buildChaosTopicDeck(SURPRISE_TOPIC_DECK, recentTopics);
+    const sourceTopicFor = (source, idx) => {
+      if (source === "blender-open-movies") return ["Big Buck Bunny", "Sintel", "Tears of Steel"][idx % 3];
+      if (source === "ccc-media") return ["cryptography", "computer", "privacy", "network", "hardware", "science", "lecture", "Technik"][idx % 8];
+      if (source === "nasa") return ["apollo", "galaxy", "observatory", "mars", "solar", "telescope"][idx % 6];
+      if (source === "prelinger") return ["industry", "city", "transport", "science", "highway", "school"][idx % 6];
+      return deck[idx % deck.length] || variants[idx % variants.length];
+    };
+    const randomPage = () => 1 + (recentTopics.length % 3);
+    tiers.push({
+      tier: 1,
+      label: "Überraschung · Themenrotation",
+      queries: sourceList.map((source, index) => ({ source, query: sourceTopicFor(source, index), page: 1 }))
+    });
+    tiers.push({
+      tier: 2,
+      label: "Quellenkategorien · Vielfalt",
+      queries: sourceList.flatMap((source, index) => {
+        const altQuery = source === "commons" ? "documentary film"
+          : source === "commons-cc" ? deck[(index + 3) % deck.length] || "nature"
+            : source === "internet-archive" ? ["collection:opensource_movies", "collection:feature_films"][index % 2]
+              : source === "opensource-movies" ? "animation"
+                : source === "fedflix" ? "science"
+                  : source === "prelinger" ? "documentary"
+                    : source === "blender-open-movies" ? "Sintel"
+                      : source === "ccc-media" ? "conference talk"
+                        : source === "peertube" ? deck[(index + 5) % deck.length] || "lecture"
+                          : "space";
+        return [{ source, query: altQuery, page: 1 }, { source, query: sourceTopicFor(source, index + sourceList.length), page: randomPage() }];
+      })
+    });
+    tiers.push({
+      tier: 3,
+      label: "Tiefe Archivseiten",
+      queries: sourceList.map((source, index) => ({ source, query: sourceTopicFor(source, index + 2), page: 2 }))
+    });
+    return tiers.flatMap(entry => entry.queries.map(({ source, query, page = 1 }) => ({ topic: query || "Überrasch mich", query, source, page, tier: entry.tier, tierLabel: entry.label, videoType })));
+  }
+
   const rotatedTerms = sourceList.map((source, index) => ({ source, query: variants[index % variants.length] }));
   tiers.push({ tier: 1, label: "Videoarten · Einzelbegriffe", queries: rotatedTerms });
   if (variants.length > sourceList.length) tiers.push({ tier: 1, label: "Videoarten · Rotation", queries: sourceList.map((source, index) => ({ source, query: variants[(index + sourceList.length) % variants.length] })) });
