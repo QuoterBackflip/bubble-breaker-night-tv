@@ -1,8 +1,14 @@
 package com.quoterbackflip.nighttv.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,8 +58,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,12 +72,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.quoterbackflip.nighttv.data.AppDataStore
+import com.quoterbackflip.nighttv.data.DiagnosticsLogger
 import com.quoterbackflip.nighttv.data.DiscoveryAdapters
 import com.quoterbackflip.nighttv.data.NetworkMonitor
 import com.quoterbackflip.nighttv.data.RightsGate
@@ -82,7 +94,9 @@ import com.quoterbackflip.nighttv.model.RightsReview
 import com.quoterbackflip.nighttv.model.SourceFetchOutcome
 import com.quoterbackflip.nighttv.model.VideoTypeOption
 import com.quoterbackflip.nighttv.model.WorkflowArea
+import com.quoterbackflip.nighttv.playback.NightPlaybackService
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.util.UUID
@@ -96,12 +110,19 @@ private val NightColors = darkColorScheme(
     onSurface = Color(0xFFF1F5F9)
 )
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NightTvApp() {
     val context = LocalContext.current
     val dataStore = remember(context) { AppDataStore(context) }
     val networkMonitor = remember(context) { NetworkMonitor(context) }
+    val diagnosticsLogger = remember(context) { DiagnosticsLogger(context) }
     val adapters = remember { DiscoveryAdapters() }
     val scope = rememberCoroutineScope()
 
@@ -110,6 +131,19 @@ fun NightTvApp() {
     var rejectedKeys by remember { mutableStateOf(dataStore.loadRejectedKeys()) }
     var isOnline by remember { mutableStateOf(networkMonitor.isOnline()) }
     var statusMessage by remember { mutableStateOf("") }
+
+    DisposableEffect(networkMonitor, diagnosticsLogger) {
+        val unregisterNet = networkMonitor.observeOnline { online ->
+            isOnline = online
+            diagnosticsLogger.log("APP_NET", if (online) "Online erkannt" else "Offline erkannt")
+        }
+        val unregisterThermal = diagnosticsLogger.observeThermalChanges()
+        diagnosticsLogger.log("APP", "Night-TV Oberfläche gestartet")
+        onDispose {
+            unregisterNet()
+            unregisterThermal()
+        }
+    }
 
     // Discovery state
     var searchQuery by remember { mutableStateOf("") }
@@ -140,11 +174,44 @@ fun NightTvApp() {
     var expandedReviewId by remember { mutableStateOf<String?>(null) }
     var activePreviewId by remember { mutableStateOf<String?>(null) }
 
-    // Broadcast state
+    // Broadcast & Bumper state
     var broadcastIndex by remember { mutableIntStateOf(0) }
+    var initialResumePositionMs by remember { mutableLongStateOf(0L) }
+    var resumeAutoPlay by remember { mutableStateOf(false) }
     var shuffleEnabled by remember { mutableStateOf(false) }
     var cleanFeedFullscreen by remember { mutableStateOf(false) }
     var showLowerThirdOverlay by remember { mutableStateOf(true) }
+    var bumperEnabled by remember { mutableStateOf(true) }
+    var activeBumperTopics by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    // Startup resume (< 10 minutes after interruption/crash)
+    LaunchedEffect(Unit) {
+        val approvedPlaylist = catalog.filter { it.workflowArea == WorkflowArea.SEND_LIST && RightsGate.canPlay(it) }
+        val checkpoint = dataStore.loadPlaybackCheckpoint()
+        val resumeTarget = PlaybackResumePolicy.shouldResume(
+            checkpoint = checkpoint,
+            availableItemIds = approvedPlaylist.map { it.id }.toSet(),
+            nowEpochMs = System.currentTimeMillis()
+        )
+        if (resumeTarget != null) {
+            val idx = approvedPlaylist.indexOfFirst { it.id == resumeTarget.itemId }
+            if (idx >= 0) {
+                broadcastIndex = idx
+                initialResumePositionMs = resumeTarget.positionMs
+                resumeAutoPlay = true
+                selectedTab = 2
+                statusMessage = "Letzte Sendung automatisch fortgesetzt (Unterbrechung vor ${resumeTarget.ageSeconds}s)."
+                diagnosticsLogger.log("RESUME", "Wiedergabe fortgesetzt", "itemId=${resumeTarget.itemId}, posMs=${resumeTarget.positionMs}")
+            }
+        }
+    }
+
+    LaunchedEffect(activeBumperTopics) {
+        if (activeBumperTopics != null) {
+            delay(6_000L)
+            activeBumperTopics = null
+        }
+    }
 
     fun persistCatalog(next: List<MediaItem>) {
         catalog = next
@@ -213,10 +280,67 @@ fun NightTvApp() {
         catalog.filter { it.workflowArea == WorkflowArea.SEND_LIST && RightsGate.canPlay(it) }
     }
 
-    // Vollbild-Clean-Feed für Cast / HDMI / OBS-Screen-Capture auf Twitch & Kick
+    val keepWindowAwake = (cleanFeedFullscreen || selectedTab == 2) && sendPlaylist.isNotEmpty()
+    DisposableEffect(context, keepWindowAwake) {
+        val window = context.findActivity()?.window
+        if (keepWindowAwake) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    fun nextBroadcastIndex(currentIdx: Int): Int {
+        if (sendPlaylist.size <= 1) return 0
+        return if (shuffleEnabled) {
+            (sendPlaylist.indices - currentIdx).random()
+        } else {
+            (currentIdx + 1) % sendPlaylist.size
+        }
+    }
+
+    fun itemTopicLabel(item: MediaItem): String =
+        item.genre.ifBlank { VideoTypeOption.fromWire(item.videoType).label }
+
+    fun saveCheckpointSample(item: MediaItem, positionMs: Long, isPlaying: Boolean) {
+        val streamUrl = RightsGate.resolvePlayableStreamUrl(item) ?: return
+        dataStore.savePlaybackCheckpoint(
+            PlaybackCheckpoint(
+                itemId = item.id,
+                streamUrl = streamUrl,
+                positionMs = positionMs,
+                savedAtEpochMs = System.currentTimeMillis(),
+                wasPlaying = isPlaying
+            )
+        )
+    }
+
+    fun formatAttributionLine(item: MediaItem): String {
+        val creator = item.rightsHolder.ifBlank { "Urheber siehe Quelle" }
+        val license = item.licenseName.ifBlank { "Manuell geprüft" }
+        return "Quelle: ${item.source} · Urheber: $creator · Lizenz: $license"
+    }
+
+    fun triggerTransitionToIndex(currentIdx: Int, targetIdx: Int) {
+        if (sendPlaylist.isEmpty()) return
+        val fromItem = sendPlaylist.getOrNull(currentIdx)
+        val toItem = sendPlaylist.getOrNull(targetIdx)
+        if (bumperEnabled && fromItem != null && toItem != null && fromItem.id != toItem.id) {
+            activeBumperTopics = itemTopicLabel(fromItem) to itemTopicLabel(toItem)
+        }
+        initialResumePositionMs = 0L
+        broadcastIndex = targetIdx
+    }
+
+    // Vollbild-Clean-Feed für Cast / HDMI / OBS-Screen-Capture auf Twitch & Kick (nur freigegebene Sendeliste)
     if (cleanFeedFullscreen && sendPlaylist.isNotEmpty()) {
         val safeIdx = broadcastIndex.coerceIn(0, sendPlaylist.lastIndex)
         val item = sendPlaylist[safeIdx]
+        val nextIdx = if (sendPlaylist.size > 1) nextBroadcastIndex(safeIdx) else null
+        val nextItem = nextIdx?.let { sendPlaylist.getOrNull(it) }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -224,28 +348,48 @@ fun NightTvApp() {
         ) {
             VideoPlayerBox(
                 streamUrl = RightsGate.resolvePlayableStreamUrl(item),
+                nextStreamUrl = nextItem?.let { RightsGate.resolvePlayableStreamUrl(it) },
+                streamTitle = item.title,
+                initialPositionMs = initialResumePositionMs,
                 autoPlay = true,
                 cleanFeedMode = true,
+                enableBackgroundService = true,
+                networkMonitor = networkMonitor,
+                diagnosticsLogger = diagnosticsLogger,
                 modifier = Modifier.align(Alignment.Center),
+                onPositionSample = { posMs, playing -> saveCheckpointSample(item, posMs, playing) },
                 onPlaybackEnded = {
-                    broadcastIndex = if (shuffleEnabled && sendPlaylist.size > 1) {
-                        (sendPlaylist.indices - safeIdx).random()
+                    triggerTransitionToIndex(safeIdx, nextBroadcastIndex(safeIdx))
+                },
+                onPlaybackFailed = { reason ->
+                    diagnosticsLogger.log("CLEAN_FEED_FAIL", item.title, reason)
+                    if (sendPlaylist.size > 1) {
+                        statusMessage = "Clean-Feed überspringt „${item.title}“: $reason"
+                        triggerTransitionToIndex(safeIdx, nextBroadcastIndex(safeIdx))
                     } else {
-                        (safeIdx + 1) % sendPlaylist.size
+                        statusMessage = "Clean-Feed pausiert bei „${item.title}“: $reason"
                     }
                 }
             )
 
-            if (showLowerThirdOverlay) {
+            activeBumperTopics?.let { (oldTopic, newTopic) ->
+                BubbleBumperOverlay(
+                    oldTopic = oldTopic,
+                    newTopic = newTopic,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (showLowerThirdOverlay && RightsGate.canPlay(item)) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .background(Color(0x990B0F17))
+                        .background(Color(0xB30B0F17))
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
                     Text(item.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     Text(
-                        text = "${item.source} · ${item.licenseName.ifBlank { "Manuell geprüft" }}",
+                        text = formatAttributionLine(item),
                         color = Color(0xFFFBBF24),
                         fontSize = 12.sp
                     )
@@ -403,12 +547,14 @@ fun NightTvApp() {
                         items = catalog.filter {
                             it.workflowArea == WorkflowArea.REVIEW || it.workflowArea == WorkflowArea.LIBRARY
                         },
+                        allCatalog = catalog,
                         filter = reviewFilter,
                         onFilterChange = { reviewFilter = it },
                         searchText = reviewSearch,
                         onSearchChange = { reviewSearch = it },
                         expandedId = expandedReviewId,
                         onToggleExpand = { id -> expandedReviewId = if (expandedReviewId == id) null else id },
+                        onFocusItem = { id -> expandedReviewId = id },
                         activePreviewId = activePreviewId,
                         onTogglePreview = { id -> activePreviewId = if (activePreviewId == id) null else id },
                         onSaveApproval = { updated ->
@@ -431,24 +577,42 @@ fun NightTvApp() {
                         onDelete = { item ->
                             persistRejected(rejectedKeys + item.externalKey)
                             persistCatalog(catalog.filterNot { it.id == item.id })
+                            statusMessage = "Abgelehnt & entfernt: ${item.title}"
                         }
                     )
 
                     2 -> BroadcastMobileTab(
                         playlist = sendPlaylist,
                         currentIndex = broadcastIndex,
+                        initialPositionMs = initialResumePositionMs,
+                        initialAutoPlay = resumeAutoPlay,
                         shuffleEnabled = shuffleEnabled,
                         showLowerThirdOverlay = showLowerThirdOverlay,
+                        bumperEnabled = bumperEnabled,
+                        activeBumperTopics = activeBumperTopics,
+                        networkMonitor = networkMonitor,
+                        diagnosticsLogger = diagnosticsLogger,
+                        onPositionSample = { item, posMs, playing -> saveCheckpointSample(item, posMs, playing) },
                         onToggleShuffle = { shuffleEnabled = !shuffleEnabled },
                         onToggleLowerThird = { showLowerThirdOverlay = !showLowerThirdOverlay },
+                        onToggleBumper = { bumperEnabled = !bumperEnabled },
                         onEnterCleanFeed = { cleanFeedFullscreen = true },
-                        onSelectIndex = { broadcastIndex = it },
+                        onSelectIndex = { targetIdx ->
+                            resumeAutoPlay = true
+                            triggerTransitionToIndex(broadcastIndex, targetIdx)
+                        },
+                        onPlaybackFailed = { failedItem, reason ->
+                            diagnosticsLogger.log("BROADCAST_FAIL", failedItem.title, reason)
+                            statusMessage = "Clip „${failedItem.title}“ fehlgeschlagen: $reason"
+                        },
                         onRemoveFromSendList = { item ->
                             persistCatalog(
                                 catalog.map {
                                     if (it.id == item.id) it.copy(workflowArea = WorkflowArea.LIBRARY) else it
                                 }
                             )
+                            dataStore.clearPlaybackCheckpoint()
+                            NightPlaybackService.stop(context)
                             broadcastIndex = 0
                         }
                     )
@@ -462,6 +626,15 @@ fun NightTvApp() {
                         storagePath = dataStore.storagePathDescription,
                         catalog = catalog,
                         rejectedCount = rejectedKeys.size,
+                        diagnosticsLogger = diagnosticsLogger,
+                        onExportLogs = {
+                            val shareIntent = diagnosticsLogger.createShareIntent()
+                            if (shareIntent != null) {
+                                context.startActivity(Intent.createChooser(shareIntent, "Ereignislog exportieren"))
+                            } else {
+                                statusMessage = "Ereignislog konnte nicht exportiert werden."
+                            }
+                        },
                         onClearRejected = {
                             persistRejected(emptySet())
                             statusMessage = "Liste ausgeschlossener Treffer zurückgesetzt."
@@ -692,12 +865,14 @@ private fun DiscoveryMobileTab(
 @Composable
 private fun ReviewMobileTab(
     items: List<MediaItem>,
+    allCatalog: List<MediaItem>,
     filter: ReviewFilter,
     onFilterChange: (ReviewFilter) -> Unit,
     searchText: String,
     onSearchChange: (String) -> Unit,
     expandedId: String?,
     onToggleExpand: (String) -> Unit,
+    onFocusItem: (String) -> Unit,
     activePreviewId: String?,
     onTogglePreview: (String) -> Unit,
     onSaveApproval: (MediaItem) -> Unit,
@@ -731,6 +906,12 @@ private fun ReviewMobileTab(
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Wischen: rechts = Nächster · links = Ablehnen (Freigabe nur über Bestätigung).",
+                fontSize = 11.sp,
+                color = Color(0xFF94A3B8)
+            )
+            Spacer(Modifier.height(4.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ReviewFilter.entries) { f ->
                     FilterChip(
@@ -772,6 +953,16 @@ private fun ReviewMobileTab(
             }
             var evidenceUrl by remember(item.id) { mutableStateOf(item.rightsEvidenceUrl) }
             var rightsHolder by remember(item.id) { mutableStateOf(item.rightsHolder) }
+            var previewSeekRequestMs by remember(item.id) { mutableStateOf<Long?>(null) }
+            var swipeAccumulator by remember(item.id) { mutableFloatStateOf(0f) }
+
+            val templateMatch = remember(allCatalog, item.id, item.provider) {
+                allCatalog.firstOrNull { other ->
+                    other.id != item.id &&
+                        other.provider == item.provider &&
+                        (other.rightsEvidenceUrl.isNotBlank() || other.rightsHolder.isNotBlank())
+                }
+            }
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
@@ -779,7 +970,29 @@ private fun ReviewMobileTab(
                     1.dp,
                     if (item.status == ApprovalStatus.APPROVED) Color(0x5510B981) else Color(0x22FFFFFF)
                 ),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(item.id, filtered) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { swipeAccumulator = 0f },
+                            onHorizontalDrag = { _, dragAmount ->
+                                swipeAccumulator += dragAmount
+                            },
+                            onDragEnd = {
+                                if (swipeAccumulator >= 120f) {
+                                    val idx = filtered.indexOfFirst { it.id == item.id }
+                                    val next = if (idx >= 0 && filtered.size > 1) filtered[(idx + 1) % filtered.size] else null
+                                    if (next != null) {
+                                        onFocusItem(next.id)
+                                    }
+                                } else if (swipeAccumulator <= -120f) {
+                                    onDelete(item)
+                                }
+                                swipeAccumulator = 0f
+                            },
+                            onDragCancel = { swipeAccumulator = 0f }
+                        )
+                    }
             ) {
                 Column(Modifier.padding(14.dp)) {
                     Row(
@@ -833,11 +1046,23 @@ private fun ReviewMobileTab(
                         }
 
                         Spacer(Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = { onTogglePreview(item.id) },
-                            modifier = Modifier.heightIn(min = 44.dp)
-                        ) {
-                            Text(if (activePreviewId == item.id) "Vorschau schließen" else "Videovorschau laden")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { onTogglePreview(item.id) },
+                                modifier = Modifier.heightIn(min = 44.dp)
+                            ) {
+                                Text(if (activePreviewId == item.id) "Vorschau schließen" else "Videovorschau laden")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val idx = filtered.indexOfFirst { it.id == item.id }
+                                    val next = if (idx >= 0 && filtered.size > 1) filtered[(idx + 1) % filtered.size] else null
+                                    if (next != null) onFocusItem(next.id) else onToggleExpand(item.id)
+                                },
+                                modifier = Modifier.heightIn(min = 44.dp)
+                            ) {
+                                Text("Weiter", maxLines = 1)
+                            }
                         }
 
                         if (activePreviewId == item.id) {
@@ -855,12 +1080,54 @@ private fun ReviewMobileTab(
                                 }
                                 Spacer(Modifier.height(6.dp))
                             }
+                            val durationMs = (item.durationSeconds.coerceAtLeast(60L) * 1000L)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { previewSeekRequestMs = (durationMs * 5L) / 100L },
+                                    modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                                ) {
+                                    Text("Anfang", fontSize = 11.sp, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { previewSeekRequestMs = durationMs / 2L },
+                                    modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                                ) {
+                                    Text("Mitte", fontSize = 11.sp, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { previewSeekRequestMs = (durationMs * 90L) / 100L },
+                                    modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                                ) {
+                                    Text("Ende", fontSize = 11.sp, maxLines = 1)
+                                }
+                            }
                             VideoPlayerBox(
-                                streamUrl = selectedStreamUrl.ifBlank { RightsGate.resolvePlayableStreamUrl(item) }
+                                streamUrl = selectedStreamUrl.ifBlank { RightsGate.resolvePlayableStreamUrl(item) },
+                                seekRequestMs = previewSeekRequestMs
                             )
                         }
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = Color(0x22FFFFFF))
+
+                        if (templateMatch != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    // Vorlage füllt ausschließlich Textfelder vor – Bestätigungshaken bleiben unberührt
+                                    if (rightsHolder.isBlank() && templateMatch.rightsHolder.isNotBlank()) {
+                                        rightsHolder = templateMatch.rightsHolder
+                                    }
+                                    if (evidenceUrl.isBlank() && templateMatch.rightsEvidenceUrl.isNotBlank()) {
+                                        evidenceUrl = templateMatch.rightsEvidenceUrl
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                            ) {
+                                Text("Rechte-Vorlage von „${templateMatch.source}“ vorbefüllen (ohne Haken)", fontSize = 12.sp)
+                            }
+                        }
 
                         Text("Videoart", fontSize = 11.sp, color = Color(0xFF94A3B8))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -965,7 +1232,7 @@ private fun ReviewMobileTab(
                                 onClick = { onDelete(item) },
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
-                                Text("Löschen", maxLines = 1)
+                                Text("Ablehnen", maxLines = 1)
                             }
                         }
 
@@ -990,14 +1257,25 @@ private fun ReviewMobileTab(
 private fun BroadcastMobileTab(
     playlist: List<MediaItem>,
     currentIndex: Int,
+    initialPositionMs: Long,
+    initialAutoPlay: Boolean,
     shuffleEnabled: Boolean,
     showLowerThirdOverlay: Boolean,
+    bumperEnabled: Boolean,
+    activeBumperTopics: Pair<String, String>?,
+    networkMonitor: NetworkMonitor,
+    diagnosticsLogger: DiagnosticsLogger,
+    onPositionSample: (MediaItem, Long, Boolean) -> Unit,
     onToggleShuffle: () -> Unit,
     onToggleLowerThird: () -> Unit,
+    onToggleBumper: () -> Unit,
     onEnterCleanFeed: () -> Unit,
     onSelectIndex: (Int) -> Unit,
+    onPlaybackFailed: (MediaItem, String) -> Unit,
     onRemoveFromSendList: (MediaItem) -> Unit
 ) {
+    var autoPlayOnNext by remember(initialAutoPlay) { mutableStateOf(initialAutoPlay) }
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (playlist.isEmpty()) {
             Card(
@@ -1020,20 +1298,49 @@ private fun BroadcastMobileTab(
 
         val safeIndex = currentIndex.coerceIn(0, playlist.lastIndex)
         val activeItem = playlist[safeIndex]
+        val nextIndex = if (playlist.size > 1) {
+            if (shuffleEnabled) (playlist.indices - safeIndex).random() else (safeIndex + 1) % playlist.size
+        } else null
+        val nextItem = nextIndex?.let { playlist.getOrNull(it) }
 
-        VideoPlayerBox(
-            streamUrl = RightsGate.resolvePlayableStreamUrl(activeItem),
-            autoPlay = false,
-            onPlaybackEnded = {
-                onSelectIndex(
-                    if (shuffleEnabled && playlist.size > 1) {
-                        (playlist.indices - safeIndex).random()
+        Box(modifier = Modifier.fillMaxWidth()) {
+            VideoPlayerBox(
+                streamUrl = RightsGate.resolvePlayableStreamUrl(activeItem),
+                nextStreamUrl = nextItem?.let { RightsGate.resolvePlayableStreamUrl(it) },
+                streamTitle = activeItem.title,
+                initialPositionMs = initialPositionMs,
+                autoPlay = autoPlayOnNext,
+                enableBackgroundService = true,
+                networkMonitor = networkMonitor,
+                diagnosticsLogger = diagnosticsLogger,
+                onPositionSample = { posMs, playing -> onPositionSample(activeItem, posMs, playing) },
+                onPlaybackEnded = {
+                    if (playlist.size > 1 && nextIndex != null) {
+                        autoPlayOnNext = true
+                        onSelectIndex(nextIndex)
                     } else {
-                        (safeIndex + 1) % playlist.size
+                        autoPlayOnNext = false
                     }
+                },
+                onPlaybackFailed = { reason ->
+                    onPlaybackFailed(activeItem, reason)
+                    if (playlist.size > 1 && nextIndex != null) {
+                        autoPlayOnNext = true
+                        onSelectIndex(nextIndex)
+                    } else {
+                        autoPlayOnNext = false
+                    }
+                }
+            )
+
+            activeBumperTopics?.let { (oldTopic, newTopic) ->
+                BubbleBumperOverlay(
+                    oldTopic = oldTopic,
+                    newTopic = newTopic,
+                    modifier = Modifier.matchParentSize()
                 )
             }
-        )
+        }
 
         Column {
             Text(activeItem.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
@@ -1103,6 +1410,15 @@ private fun BroadcastMobileTab(
             Switch(checked = showLowerThirdOverlay, onCheckedChange = { onToggleLowerThird() })
         }
 
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Themen-Bumper zwischen Videos (6s)", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+            Switch(checked = bumperEnabled, onCheckedChange = { onToggleBumper() })
+        }
+
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(playlist, key = { it.id }) { item ->
                 val isPlaying = item.id == activeItem.id
@@ -1141,14 +1457,48 @@ private fun BroadcastMobileTab(
 }
 
 @Composable
+private fun BubbleBumperOverlay(
+    oldTopic: String,
+    newTopic: String,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .background(Color(0xE60B0F17))
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "BUBBLE BREAKER · NIGHT-TV",
+                color = Color(0xFFF59E0B),
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Blase gebrochen: $oldTopic → $newTopic",
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 18.sp
+            )
+        }
+    }
+}
+
+@Composable
 private fun SourcesStatusMobileTab(
     isOnline: Boolean,
     onRecheckNetwork: () -> Unit,
     storagePath: String,
     catalog: List<MediaItem>,
     rejectedCount: Int,
+    diagnosticsLogger: DiagnosticsLogger,
+    onExportLogs: () -> Unit,
     onClearRejected: () -> Unit
 ) {
+    val (logLines, logBytes) = remember(catalog.size, rejectedCount) { diagnosticsLogger.getLogStats() }
+
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(bottom = 16.dp)
@@ -1160,7 +1510,7 @@ private fun SourcesStatusMobileTab(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(14.dp)) {
-                    Text("Speicher & Netzwerk", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text("Speicher, Netzwerk & Diagnose", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = "Netzwerk: ${if (isOnline) "Verbunden" else "Offline"}",
@@ -1168,6 +1518,7 @@ private fun SourcesStatusMobileTab(
                         color = if (isOnline) Color(0xFF34D399) else Color(0xFFFCA5A5)
                     )
                     Text("App-Speicher: $storagePath", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                    Text("Ereignislog (max. 1 MB): $logLines Einträge · ${logBytes / 1024} KB", fontSize = 11.sp, color = Color(0xFF94A3B8))
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = "Kandidaten: ${catalog.count { it.workflowArea == WorkflowArea.REVIEW }} · " +
@@ -1182,10 +1533,14 @@ private fun SourcesStatusMobileTab(
                         OutlinedButton(onClick = onRecheckNetwork, modifier = Modifier.heightIn(min = 44.dp)) {
                             Text("Netz prüfen")
                         }
-                        if (rejectedCount > 0) {
-                            OutlinedButton(onClick = onClearRejected, modifier = Modifier.heightIn(min = 44.dp)) {
-                                Text("Ausschlüsse leeren")
-                            }
+                        OutlinedButton(onClick = onExportLogs, modifier = Modifier.heightIn(min = 44.dp)) {
+                            Text("Ereignislog exportieren")
+                        }
+                    }
+                    if (rejectedCount > 0) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(onClick = onClearRejected, modifier = Modifier.heightIn(min = 44.dp)) {
+                            Text("Ausschlüsse leeren")
                         }
                     }
                 }

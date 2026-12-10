@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildChaosBatchPlan, buildChaosTopicDeck, canStageDiscoveryDuration, classifyDiscoveryCluster, classifyDiscoveryRegion, classifyDiscoveryDuration, filterCurrentSearchResults, filterUnmanagedDiscoveryResults, normalizeChaosSession, normalizeDiscoveryHistory, rememberChaosBatch, rememberKnownDiscoveryPage, selectDiverseDiscoveryResults } from "../src/discovery-state.mjs";
+import { buildChaosBatchPlan, buildChaosTopicDeck, canStageDiscoveryDuration, classifyDiscoveryCluster, classifyDiscoveryRegion, classifyDiscoveryDuration, discoveryPageQueryKey, filterCurrentSearchResults, filterUnseenDiscoveryPlan, filterUnmanagedDiscoveryResults, isKnownDiscoveryPage, isWithinDiscoveryDurationWindow, normalizeChaosSession, normalizeDiscoveryHistory, rememberChaosBatch, rememberKnownDiscoveryPage, resolveDurationWindow, selectDiverseDiscoveryResults } from "../src/discovery-state.mjs";
+import { durationFitsDiscovery } from "../src/commons.mjs";
 
 const topics = ["Japan rail", "Kenya waterfall", "Taiwan craft", "Brazil market", "India textile"];
 
@@ -142,3 +143,64 @@ test("Chaos batch plan and history support CC-focused restream sources", () => {
   assert.deepEqual([...new Set(ccPlan.map(item => item.source))], ["commons-cc", "opensource-movies", "fedflix", "peertube"]);
   assert.equal(normalizeDiscoveryHistory({ pageIds: ["osm:item-1", "fedflix:item-2", "prelinger:item-3"] }).pageIds.length, 3);
 });
+
+test("surpriseRotation reaches pages 1 to 5 and rotates broader search terms for Commons and CCC", () => {
+  const plan = buildChaosBatchPlan([], ["commons", "commons-cc", "ccc-media", "internet-archive"], {
+    surpriseRotation: true,
+    maxPageDepth: 5,
+    recentTopics: []
+  });
+  const pages = [...new Set(plan.map(entry => entry.page))].sort((a, b) => a - b);
+  assert.deepEqual(pages, [1, 2, 3, 4, 5]);
+
+  const commonsQueries = new Set(plan.filter(entry => entry.source === "commons").map(entry => entry.query));
+  const cccQueries = new Set(plan.filter(entry => entry.source === "ccc-media").map(entry => entry.query));
+  assert.ok(commonsQueries.size >= 4, "Commons should rotate multiple distinct search terms across pages");
+  assert.ok(cccQueries.size >= 4, "CCC should rotate multiple distinct search terms across pages");
+
+  const nextRun = buildChaosBatchPlan([], ["commons", "ccc-media"], {
+    surpriseRotation: true,
+    maxPageDepth: 5,
+    recentTopics: ["documentary", "cryptography", "nature"]
+  });
+  assert.notEqual(nextRun[0].query, plan[0].query, "subsequent runs advance term rotation");
+});
+
+test("rememberKnownDiscoveryPage prevents double-querying known pages and filters duplicate SHA1s", () => {
+  const known = rememberKnownDiscoveryPage(new Set(), "ccc:talk-1", "DeadBeef01");
+  assert.equal(isKnownDiscoveryPage(known, "ccc:talk-1"), true);
+  assert.equal(isKnownDiscoveryPage(known, "other-id", "deadbeef01"), true);
+  assert.equal(isKnownDiscoveryPage(known, "fresh-id", "cafe1234"), false);
+
+  const initialPlan = buildChaosBatchPlan([], ["commons", "ccc-media"], { surpriseRotation: true, maxPageDepth: 5 });
+  const seenKey = discoveryPageQueryKey(initialPlan[0].source, initialPlan[0].query, initialPlan[0].page);
+  rememberKnownDiscoveryPage(known, seenKey);
+
+  const filtered = buildChaosBatchPlan([], ["commons", "ccc-media"], {
+    surpriseRotation: true,
+    maxPageDepth: 5,
+    knownPages: known
+  });
+  assert.equal(filtered.length, initialPlan.length - 1);
+  assert.equal(filterUnseenDiscoveryPlan(initialPlan, known).length, initialPlan.length - 1);
+});
+
+test("adjustable duration window keeps 20-150 min default and allows 5-20 min only when enabled", () => {
+  const standard = resolveDurationWindow(false);
+  assert.equal(standard.minSeconds, 1_200);
+  assert.equal(standard.maxSeconds, 9_000);
+  assert.equal(isWithinDiscoveryDurationWindow(600, false), false);
+  assert.equal(isWithinDiscoveryDurationWindow(1_200, false), true);
+  assert.equal(durationFitsDiscovery(600), false);
+
+  const withShort = resolveDurationWindow(true);
+  assert.equal(withShort.minSeconds, 300);
+  assert.equal(withShort.maxSeconds, 9_000);
+  assert.equal(isWithinDiscoveryDurationWindow(600, true), true);
+  assert.equal(isWithinDiscoveryDurationWindow(300, true), true);
+  assert.equal(isWithinDiscoveryDurationWindow(299, true), false);
+  assert.equal(isWithinDiscoveryDurationWindow(9_001, true), false);
+  assert.equal(durationFitsDiscovery(600, 300), true);
+  assert.equal(durationFitsDiscovery(299, 300), false);
+});
+

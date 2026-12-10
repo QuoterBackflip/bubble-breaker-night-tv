@@ -77,7 +77,7 @@ test("manual imports are disabled while existing media and rights gates remain p
   assert.match(homepageHtml, /value="prelinger" checked/);
   assert.match(homepageHtml, /value="blender-open-movies" checked/);
   assert.match(homepageHtml, /value="nasa" checked/);
-  assert.match(homepageHtml, /NASA · Vorschau sofern verfügbar/);
+  assert.match(homepageHtml, /NASA · MP4 &amp; Rechteprüfung je Asset/);
   assert.match(homepageHtml, /main-section/);
   assert.match(homepageHtml, /Überrasch mich!.*unabhängig vom Alter|unabhängig vom Alter/);
   assert.match(homepageHtml, /discovery-source-status/);
@@ -147,9 +147,9 @@ test("manual imports are disabled while existing media and rights gates remain p
   const sourceStatus = await (await fetch(`${base}/api/discovery-sources`)).json();
   assert.deepEqual(sourceStatus.sources.map(source => source.provider), ["internet-archive", "commons", "nasa", "prelinger", "ccc-media", "blender-open-movies", "commons-cc", "opensource-movies", "fedflix", "peertube"]);
   assert.equal(sourceStatus.verifiedSourceCount, 10);
-  assert.equal(sourceStatus.broadcastReadyAdapters, 8);
+  assert.equal(sourceStatus.broadcastReadyAdapters, 9);
   assert.equal(sourceStatus.cataloguedLeads, 96);
-  assert.equal(sourceStatus.sources.find(source => source.provider === "nasa").discoveryOnly, true);
+  assert.equal(sourceStatus.sources.find(source => source.provider === "nasa").discoveryOnly, false);
   assert.equal(sourceStatus.sources.find(source => source.provider === "ccc-media").discoveryOnly, false);
 
   for (const payload of [
@@ -290,6 +290,11 @@ test("manual imports are disabled while existing media and rights gates remain p
   });
   const addNasaToSendList = await fetch(`${base}/api/candidates/${nasaId}/send-list`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   assert.equal(addNasaToSendList.status, 200);
+  const broadcastWithNasa = await (await fetch(`${base}/api/broadcast`)).json();
+  const nasaBroadcastItem = broadcastWithNasa.items.find(item => item.id === nasaId);
+  assert.equal(nasaBroadcastItem.mediaUrl, "https://images-assets.nasa.gov/video/asset-42~large.mp4");
+  assert.equal(nasaBroadcastItem.streamMode, "direct-https");
+  assert.equal(nasaBroadcastItem.sourceLabel, "NASA MP4");
   const currentSession = await (await fetch(`${base}/api/playback`)).json();
   const currentPlayback = await fetch(`${base}/api/playback`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "playing", itemId: commonsId, currentTime: 1200 }) });
   assert.equal(currentPlayback.status, 200);

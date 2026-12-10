@@ -34,14 +34,14 @@ function canonicalEventPage(event) {
   return "";
 }
 
-function normalizeEvent(event) {
+function normalizeEvent(event, minDurationSeconds = 20 * 60) {
   const guid = String(event?.guid || "").trim();
   const recording = (Array.isArray(event.recordings) ? event.recordings : [])
     .filter(file => file?.mime_type === "video/mp4" && isSafeCccMediaUrl(file.recording_url))
     .sort((a, b) => Number(b.width || 0) - Number(a.width || 0))[0];
   if (!recording) return null;
   const durationSeconds = Number(recording.length ?? event.duration ?? event.length);
-  if (!guid || !Number.isFinite(durationSeconds) || durationSeconds < 20 * 60 || durationSeconds > 150 * 60) return null;
+  if (!guid || !Number.isFinite(durationSeconds) || durationSeconds < minDurationSeconds || durationSeconds > 150 * 60) return null;
   const release = publishedAt(event.release_date);
   const title = plain(event.title || "CCC-Aufzeichnung", 180);
   const description = plain(event.description || "", 1400);
@@ -72,6 +72,7 @@ export async function searchCccVideos(query, fetchImpl = fetch, options = {}) {
   const limit = Math.min(MAX_RESULTS, Math.max(1, Math.floor(Number(options.limit) || MAX_RESULTS)));
   const startPage = Math.min(20, Math.max(1, Math.floor(Number(options.page) || 1)));
   const maxPages = options.fillQualified === true ? Math.min(MAX_FILL_PAGES, Math.max(1, Math.floor(Number(options.pages) || MAX_FILL_PAGES))) : 1;
+  const minDurationSeconds = Math.max(5 * 60, Math.min(20 * 60, Math.floor(Number(options.minDurationSeconds) || 20 * 60)));
   const funnel = { pages: 0, raw: 0, durationFormatQualified: 0, missingLicenseSignal: 0 };
   const records = [];
   const seen = new Set();
@@ -87,7 +88,7 @@ export async function searchCccVideos(query, fetchImpl = fetch, options = {}) {
     seen.add(guid);
     if (records.length || event !== events[0]) await new Promise(resolve => setTimeout(resolve, 250));
     const detail = await getJson(String(event.url), fetchImpl);
-    const record = normalizeEvent({ ...event, ...detail });
+    const record = normalizeEvent({ ...event, ...detail }, minDurationSeconds);
     if (record) { records.push(record); funnel.durationFormatQualified += 1; funnel.missingLicenseSignal += 1; }
     if (records.length >= limit) break;
   }

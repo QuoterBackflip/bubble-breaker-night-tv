@@ -1,29 +1,35 @@
-# Open Issues
+# Open Issues & Entwicklungsstand
 
-Stand: 2. November 2026
+Stand: 10. Dezember 2026
 
-## Quellen-Audit
+## Erledigt (Runde 1 – 3)
 
-- Für 94 Quellen fehlen unabhängige aktuelle Host-, API-, Terms-, Rechte- und Medienchecks. Der Status **ungeklärt** darf erst nach Einzelbelegen geändert werden.
-- NASA, Library of Congress und Europeana haben dokumentierte technische Suchwege, aber noch keinen Night-TV-Adapter, keine 20–150-Minuten-Kandidatenprüfung und keine belastbare direkte Browserstream-/Codec-Prüfung.
-- Vor Aktivierung eines neuen Adapters sind Request-Limits, Terms/robots/API-Nutzungsregeln, Datenminimierung, URL-Allowlist/SSRF-Schutz, Rechtekette, direkte HTTPS-Quelle, Browsercodec, Laufzeit, jüngste Veröffentlichungsdaten und Duplikatverhalten zu dokumentieren und zu testen.
-- Live-Ausstrahlung erfordert weiterhin eine konkrete Rechtefreigabe je Video für Plattform, Musik/Tonträger, Bildbestandteile, Personenrechte und sonstige Drittrechte. Ein Open-Access- oder Lizenzsignal ersetzt diese Prüfung nicht.
+### Runde 1: Stabilität & CI
+- **Android Foreground-Playback & Locks**: `NightPlaybackService` (`foregroundServiceType="mediaPlayback"`) mit Benachrichtigung, `WifiLock` und `PARTIAL_WAKE_LOCK` während aktiver Wiedergabe, inklusive sauberer Freigabe beim Stopp (`AndroidManifest.xml`, `NightPlaybackService.kt`).
+- **Gapless Prefetch & Lokales Notfallbild**: ExoPlayer-Playlist-Prefetch über `mediaItems` mit `DefaultLoadControl`, lokaler Fallback-Loop (`LocalEmergencySlateLoop`) bei >5 Sekunden Pufferverlust oder Stream-Fehlern und automatischer Rückkehr.
+- **Rotierendes Diagnose-Log & Absturz-Wiederaufnahme**: `DiagnosticsLogger` (max. 1 MB rotierend in `filesDir`) mit Fehlercodes, Rebuffer, Netzwerkwechseln, Thermal-Status (`PowerManager`), Ladezustand und Share-Export im Quellen-Tab; `PlaybackCheckpoint` (alle 10 Sekunden) mit automatischer Wiederaufnahme innerhalb von 10 Minuten.
+- **GitHub Actions CI**: `.github/workflows/ci.yml` führt `npm run build && npm test` (Node 22) sowie Android `assembleDebug` und `testDebugUnitTest` (JDK 17) aus und lädt die Debug-APK als Artifact hoch.
 
-## Untertitel und Übersetzung
+### Runde 2: Mehr Content & Schnellprüfung
+- **Unbegrenzte Cursor- & Kategorie-Suche**: Internet Archive Scrape-API mit Cursor-Fortsetzung (`scrapeInternetArchiveCollection`, `rememberKnownDiscoveryPage`), Wikimedia Commons Kategorie-Crawl bis Tiefe 2 (`crawlCommonsCategory`, nur Videodateien, ohne NC).
+- **Zusätzliche Quellen & Erweiterbarkeit**: Adapter für **Europeana** (`searchEuropeanaVideos`, Open-Access-Videofilter ohne NC, benötigt `EUROPEANA_API_KEY`) und **Library of Congress** (`searchLocVideos`, Allowlist + SSRF-Schutz + NC-Ausschluss). **Open Images V7** ist als vorbereiteter Adapter standardmäßig deaktiviert (`prepared-disabled`). Zusätzliche PeerTube-Instanzen lassen sich per `PEERTUBE_EXTRA_INSTANCES` (mit SSRF-/Origin-Prüfung über `url-safety.mjs`) konfigurieren.
+- **Nächtlicher Hintergrund-Planer**: `night-scheduler.mjs` + UI im Entdecken-Bereich (standardmäßig aus); legt neue Funde ausschließlich als gesperrte Kandidaten ab und protokolliert Aussortier-Statistiken.
+- **Kandidaten-Bewertung & Schnellprüfung**: `candidate-ranking.mjs` als reine Sortierhilfe (keine Freigabe!), 3-Stellen-Vorschau (`5% / 50% / 90%`) + `Anfang`/`Mitte`/`Ende`-Sprung, Swipe-Gesten (`Weiter` / `Verwerfen`) sowie Vorlagen-Vorbefüllung (`findRightsTemplateForSource`), die ausschließlich Textfelder füllt und niemals Häkchen setzt.
 
-- Derzeit werden nur bereits vorhandene englische Untertiteldateien (.srt/.vtt) aus Internet-Archive-Metadaten erkannt. Ein tatsächlicher Anteil englisch untertitelter geeigneter Langvideos ist noch nicht gemessen.
-- Übersetzung vorhandener fremdsprachiger Untertitel ist nicht implementiert. Dafür müsste ein konkret benanntes lokales Übersetzungsmodell mit Lizenz, Installationsgröße, Sprachabdeckung, RAM/CPU, Laufzeit und Qualitätsprüfung erprobt werden.
-- Audio-Transkription und Übersetzung sind unterschiedliche Schritte und nicht implementiert. Auf dem geprüften System war das `whisper`-Kommando auffindbar, der geprüfte Python-3-Aufruf konnte aber PyTorch/Whisper nicht importieren; Ollama war nicht erreichbar und ein Modell konnte nicht geprüft werden. Ein optionaler segmentweiser STT→Englisch-Pfad ist erst nach Benchmark mit lauffähigem lokalem Modell, kurzen gepufferten Audioblöcken, Abbruch-/Fallback-Verhalten und Prüfung auf 5-Mbit/s-Streambetrieb sinnvoll.
-- Es gibt noch keinen Browser-/Meld-Studio-Sichttest der englischen Untertitelspur. Untertitel erscheinen nur, wenn im konkreten IA-Item eine passende englische Datei vorhanden ist; andernfalls bleibt die Spur leer.
+### Runde 3: Zuschauer-Erlebnis & Abschluss
+- **Zuschaltbare Bauchbinde & Bumper**: `/broadcast` (HTML/CSS/JS) und Android Clean-Feed/Show-Ansicht zeigen Titel, Quelle, Urheber und Lizenz inkl. Attribution nur bei aktiver Sendelisten-Wiedergabe; 6-Sekunden-Themenwechsel-Bumper (`„Blase gebrochen: <Thema alt> → <Thema neu>“`) ohne eigene Videodatei.
+- **Anonymer Twitch-Chat-Themenpoll (Read-Only)**: `chat-poll.mjs` liest optional anonym via TLS-IRC (`!vote 1`–`!vote 3`) auf Twitch mit (standardmäßig aus; Kick-Adapter vorbereitet/inaktiv, keine Zugangsdaten). Abstimmungsergebnisse beeinflussen nur das nächste Suchthema oder sortieren bereits freigegebene Sendelisten-Clips um.
+- **Konfiguration**: `.env.example` setzt `HOST=127.0.0.1` als lokalen Standard und listet optionale Variablen (`EUROPEANA_API_KEY`, `PEERTUBE_EXTRA_INSTANCES`, `TWITCH_CHAT_CHANNEL`, `KICK_CHAT_CHANNEL`) ohne Secrets.
 
-## Videoarten und Discovery
+## Offen / Bekannte Grenzen
 
-- Die strukturierte Kategorienheuristik ist absichtlich eng und wird für viele Dateien **Unbekannt** liefern. Vor einer Erweiterung sind echte Quellenbeispiele und False-Positive-Prüfungen nötig.
-- Der Videoart-Filter ist zunächst auf manuelle Suche beschränkt. Chaos-Discovery mischt weiterhin die Themen über aktive Quellen; eine gesteuerte Diversitätsquote pro Videoart wäre eine separate, messbare Verbesserung.
-- Inhaltliche und Rechtefreigabe bleiben manuell. Ein gefiltertes Suchergebnis ist keine Aussage zur Eignung oder Ausstrahlungsberechtigung.
+- **Quellen-Audit**: Für die übrigen ungeprüften Katalogeinträge im `source-catalog.json` (94 Leads) fehlen weiterhin individuelle Host-, API-, Terms-, Rechte- und Codec-Einzelnachweise.
+- **Europeana API-Schlüssel**: Europeana ist ohne gesetztes `EUROPEANA_API_KEY` in der Server-Umgebung deaktiviert.
+- **Open Images & Kick-Chat**: Open Images (`open-images.mjs`) und der Kick-Chat-Poll sind nur als vorbereitete Schnittstellen hinterlegt und bleiben standardmäßig deaktiviert/inaktiv.
+- **Untertitel & Übersetzung**: Es werden nur vorhandene englische `.srt`/`.vtt`-Spuren aus Internet-Archive-Metadaten geladen; automatische Audio-Transkription/Übersetzung ist nicht aktiviert.
+- **Rechte-Invarianten**: Keine automatische Freigabe, kein automatischer Sendelisten-Beitritt, kein NC-Material, kein öffentlicher Stream, kein Deployment.
 
-## Betrieb und Messungen
+## Ungeprüft (Lokale Container-Umgebung)
 
-- Es wurde kein öffentlicher Stream gestartet.
-- Ein echter Video-/Audiotest unter gedrosselten 5 Mbit/s sowie eine Langlaufmessung von Latenz, Pufferverhalten, CPU und RAM stehen aus.
-- Der Quellen-Audit ist bewusst keine Massenerfassung: ungeprüfte Institutionen wurden nicht mit Bulk-Requests belastet.
+- **Android Gradle Build & Unit-Tests**: In dieser Container-Umgebung sind weder JDK (`javac`), Android SDK noch Gradle installiert. `./gradlew assembleDebug` und `./gradlew testDebugUnitTest` (inklusive `PlaybackStabilityTest.kt`, `RightsGateTest.kt` usw.) sowie ein physischer Gerätetest auf Android sind daher lokal nicht ausgeführt und werden über `.github/workflows/ci.yml` abgedeckt.
+- **Live-Twitch-IRC & 5-Mbit/s-Dauertest**: Echte TLS-IRC-Verbindungen gegen `irc.chat.twitch.tv:6697`, echte HTTP-Abfragen an Europeana/LoC sowie ein Langlauf-/Soak-Test unter gedrosselten 5 Mbit/s und Browser-Sichttest von `/broadcast` wurden nicht gegen Live-Gegenstellen gefahren (Adapter und Poll-Parser sind mit gemockten Antworten getestet).

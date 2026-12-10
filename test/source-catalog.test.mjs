@@ -23,9 +23,9 @@ test("the source catalog has complete entries and keeps integrations separate fr
   const active = catalog.sources.filter(source => source.review.adapterStatus.startsWith("active-"));
   assert.equal(active.length, 6);
   assert.deepEqual(active.map(source => source.id), ["SRC-001", "SRC-002", "SRC-003", "SRC-007", "SRC-101", "SRC-102"]);
-  assert.equal(active.filter(source => source.review.adapterStatus !== "active-discovery-only").length, 5);
+  assert.equal(active.filter(source => source.review.adapterStatus !== "active-discovery-only").length, 6);
   assert.equal(catalog.verifiedSourceCount, 6);
-  assert.equal(catalog.broadcastCandidateAdapterCount, 5);
+  assert.equal(catalog.broadcastCandidateAdapterCount, 6);
   const ccc = active.find(source => source.id === "SRC-101");
   assert.match(ccc.rights.licenseStatus, /not a structured API field|No item-level license/);
   assert.equal(ccc.review.adapterStatus, "active-manual-rights-review");
@@ -41,7 +41,7 @@ test("the source catalog has complete entries and keeps integrations separate fr
 test("the source audit assigns an explicit evidence-backed status to every catalog row", async () => {
   const audit = JSON.parse(await readFile(path.join(root, "data", "source-audit.json"), "utf8"));
   assert.equal(audit.sources.length, 102);
-  assert.deepEqual(audit.summary.classificationCounts, { "aktiv verifiziert": 5, "aktiv Discovery-only": 1, integrierbar: 2, ungeeignet: 1, ungeklärt: 93 });
+  assert.deepEqual(audit.summary.classificationCounts, { "aktiv verifiziert": 6, "aktiv Discovery-only": 0, integrierbar: 2, ungeeignet: 1, ungeklärt: 93 });
   for (const source of audit.sources) {
     assert.ok(source.classification && source.evidence && source.evidenceUrl, source.id);
     for (const field of ["actualExistence", "apiFeedSearch", "rightsAndLiveRedistribution", "langVideo20to150Min", "directHttpsBrowserCodec", "latestPublication", "reliability", "duplicates"]) assert.ok(source[field], `${source.id} missing ${field}`);

@@ -1,5 +1,6 @@
 import { assessSafeStreamMetadata } from "./safe-stream-filter.mjs";
 import { isNoDerivativesLicense, isNonCommercialLicense } from "./license-policy.mjs";
+import { isKnownDiscoveryPage, rememberKnownDiscoveryPage } from "./discovery-state.mjs";
 
 const API = "https://commons.wikimedia.org/w/api.php";
 const MAX_RESULTS = 25;
@@ -27,8 +28,9 @@ function durationSeconds(info, metadata) {
   return Number(match[1] || 0) * 3600 + Number(match[2]) * 60 + Number(match[3]) + Number(`0.${match[4] || 0}`);
 }
 
-export function durationFitsDiscovery(seconds) {
-  return Number.isFinite(Number(seconds)) && Number(seconds) >= 20 * 60 && Number(seconds) <= 150 * 60;
+export function durationFitsDiscovery(seconds, minSeconds = 20 * 60) {
+  const floor = Math.max(5 * 60, Math.min(20 * 60, Math.floor(Number(minSeconds) || 20 * 60)));
+  return Number.isFinite(Number(seconds)) && Number(seconds) >= floor && Number(seconds) <= 150 * 60;
 }
 
 export function normalizeCommonsPage(page) {
@@ -78,10 +80,11 @@ export async function searchCommons(query, fetchImpl = fetch, options = {}) {
   if (!term) throw new Error("Gib einen Suchbegriff ein.");
   const limit = Math.min(MAX_RESULTS, Math.max(1, Math.floor(Number(options.limit) || 10)));
   const passes = Math.min(MAX_SEARCH_PASSES, Math.max(1, Math.floor(Number(options.passes) || 1)));
+  const minDurationSeconds = Math.max(5 * 60, Math.min(20 * 60, Math.floor(Number(options.minDurationSeconds) || 20 * 60)));
   const records = new Map();
   const funnel = { pages: 0, raw: 0, runtimeAndFormatQualified: 0, missingLicenseSignal: 0, unknownDuration: 0 };
   let offset = (Math.min(20, Math.max(1, Math.floor(Number(options.page) || 1))) - 1) * limit;
-  const qualifiedCount = () => [...records.values()].filter(record => record.technicallyEligible && durationFitsDiscovery(record.durationSeconds)).length;
+  const qualifiedCount = () => [...records.values()].filter(record => record.technicallyEligible && durationFitsDiscovery(record.durationSeconds, minDurationSeconds)).length;
   const ccRestreamOnly = options.ccRestreamOnly === true;
   const searchQuery = ccRestreamOnly
     ? `filetype:video (incategory:"CC-BY-4.0" OR incategory:"CC-BY-SA-4.0" OR incategory:"CC-Zero" OR incategory:"CC-BY-3.0" OR incategory:"CC-BY-SA-3.0") ${term}`
@@ -171,6 +174,103 @@ export async function fetchCommonsSources(record, fetchImpl = fetch) {
   const data = await response.json();
   const page = data?.query?.pages?.find?.(entry => Number(entry.pageid) === Number(record.pageId));
   return normalizeCommonsSources(page, record);
+}
+
+export async function crawlCommonsCategory(categoryTitle, fetchImpl = fetch, options = {}) {
+  const cleanTitle = String(categoryTitle || "").trim().replace(/^Category:/i, "").slice(0, 180);
+  if (!cleanTitle) throw new Error("Gib eine Commons-Kategorie an.");
+  const maxDepth = Math.min(2, Math.max(0, Math.floor(Number(options.maxDepth ?? 2))));
+  const limit = Math.min(MAX_RESULTS, Math.max(1, Math.floor(Number(options.limit) || 15)));
+  const minDurationSeconds = Math.max(5 * 60, Math.min(20 * 60, Math.floor(Number(options.minDurationSeconds) || 20 * 60)));
+  const ccRestreamOnly = options.ccRestreamOnly === true;
+  const knownPages = options.knownPages instanceof Set ? options.knownPages : new Set();
+
+  const queue = [{ category: `Category:${cleanTitle}`, depth: 0 }];
+  const visitedCategories = new Set();
+  const records = new Map();
+  const funnel = { categoriesVisited: 0, filesSeen: 0, qualified: 0, maxDepthReached: 0 };
+
+  while (queue.length > 0 && records.size < limit) {
+    const { category, depth } = queue.shift();
+    const catKey = category.toLowerCase();
+    if (visitedCategories.has(catKey)) continue;
+    visitedCategories.add(catKey);
+    funnel.categoriesVisited += 1;
+    funnel.maxDepthReached = Math.max(funnel.maxDepthReached, depth);
+
+    const cmParams = new URLSearchParams({
+      action: "query",
+      format: "json",
+      formatversion: "2",
+      list: "categorymembers",
+      cmtitle: category,
+      cmtype: depth < maxDepth ? "file|subcat" : "file",
+      cmlimit: String(Math.min(50, Math.max(limit * 2, 20))),
+      origin: "*"
+    });
+
+    const cmRes = await fetchImpl(`${API}?${cmParams}`, {
+      headers: { "User-Agent": "EgoPlaceboBubbleBreaker/0.5 (local media discovery)", Accept: "application/json" },
+      signal: AbortSignal.timeout(15_000)
+    });
+    if (!cmRes.ok) throw new Error(`Wikimedia Commons Kategorie-Crawl antwortete mit HTTP ${cmRes.status}.`);
+    const cmData = await cmRes.json();
+    const members = Array.isArray(cmData?.query?.categorymembers) ? cmData.query.categorymembers : [];
+
+    const fileIds = [];
+    for (const member of members) {
+      if (member?.ns === 14 && depth < maxDepth && typeof member?.title === "string") {
+        if (!visitedCategories.has(member.title.toLowerCase())) {
+          queue.push({ category: member.title, depth: depth + 1 });
+        }
+      } else if (member?.ns === 6 && Number.isInteger(member?.pageid)) {
+        const pageId = String(member.pageid);
+        if (!isKnownDiscoveryPage(knownPages, pageId)) {
+          fileIds.push(pageId);
+        }
+      }
+    }
+
+    if (fileIds.length > 0) {
+      const infoParams = new URLSearchParams({
+        action: "query",
+        format: "json",
+        formatversion: "2",
+        pageids: fileIds.slice(0, 25).join("|"),
+        prop: "imageinfo|videoinfo|categories",
+        viprop: "duration|size|mime",
+        cllimit: "50",
+        iiprop: "url|mime|size|width|height|metadata|extmetadata|sha1|timestamp|mediatype",
+        iiextmetadatalanguage: "en",
+        origin: "*"
+      });
+      const infoRes = await fetchImpl(`${API}?${infoParams}`, {
+        headers: { "User-Agent": "EgoPlaceboBubbleBreaker/0.5 (local media discovery)", Accept: "application/json" },
+        signal: AbortSignal.timeout(15_000)
+      });
+      if (infoRes.ok) {
+        const infoData = await infoRes.json();
+        const pages = Array.isArray(infoData?.query?.pages) ? infoData.query.pages : [];
+        funnel.filesSeen += pages.length;
+        for (const record of pages.map(normalizeCommonsPage)) {
+          if (!record.pageId || !record.technicallyEligible || record.nonCommercialLicense) continue;
+          if (ccRestreamOnly && !record.rightsSignalEligible) continue;
+          if (!durationFitsDiscovery(record.durationSeconds, minDurationSeconds)) continue;
+          if (isKnownDiscoveryPage(knownPages, String(record.pageId), record.sha1)) continue;
+          rememberKnownDiscoveryPage(knownPages, String(record.pageId), record.sha1);
+          if (!records.has(String(record.pageId))) {
+            records.set(String(record.pageId), record);
+            funnel.qualified += 1;
+            if (records.size >= limit) break;
+          }
+        }
+      }
+    }
+  }
+
+  const found = [...records.values()].slice(0, limit);
+  Object.defineProperty(found, "funnel", { value: funnel, enumerable: false });
+  return found;
 }
 
 export const commonsLimits = Object.freeze({ maxResults: MAX_RESULTS, maxSearchPasses: MAX_SEARCH_PASSES, maxStagedResults: 25 });

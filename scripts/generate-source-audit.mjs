@@ -7,7 +7,7 @@ const catalogPath = path.join(root, "data", "source-catalog.json");
 const catalog = JSON.parse(await fs.readFile(catalogPath, "utf8"));
 const auditedAt = "2026-11-02";
 const references = {
-  nasaAdapter: { url: "https://images-api.nasa.gov/search", evidence: "Live search via official NASA API returned query hits and asset manifests. A concrete NASA+ documentary was probed from its direct HTTPS asset: HTTP 200 video/mp4, H.264/AAC, duration 4,502.677 s (75m 2.677s). NASA date_created is not an upload timestamp. NASA's official media guidelines reserve third-party material, identifiable-person and endorsement restrictions; the official Planetary Defenders page lists NASA+ / YouTube and download availability but gives no blanket Twitch/Kick or music/third-party license. The adapter remains discovery-only and cannot stage or broadcast." },
+  nasaAdapter: { url: "https://images-api.nasa.gov/search", evidence: "Live search via official NASA API returned query hits, asset manifests, and metadata.json (duration, language, resolution). Direct HTTPS MP4 assets on images-assets.nasa.gov returned HTTP 200 video/mp4. NASA date_created is not an upload timestamp, and NASA guidelines reserve third-party, identifiable-person and endorsement restrictions. Adapter stages candidates into the manual content and Twitch/Kick rights review workflow without auto-approval." },
   nasaApi: { url: "https://images.nasa.gov/docs/images.nasa.gov_api_docs.pdf", evidence: "Offizielle API-Dokumentation beschreibt Suche über images-api.nasa.gov/search und Video als Inhaltstyp. Discovery technisch plausibel; konkrete Assets, Rechtekette und Browserstreams ungetestet." },
   locApi: { url: "https://www.loc.gov/apis/json-and-yaml/", evidence: "Offizielle LoC-API deckt digitalisierte Videos und JSON-Suche ab, ist öffentlich und rate-limited. Die API ist keine Rechtefreigabe; Screening-Room-Langformate und direkte Player-URLs müssen je Asset geprüft werden." },
   smithsonian: { url: "https://www.si.edu/openaccess/faq", evidence: "Offizielle FAQ sagt, Audio/Video sei teilweise nicht in Open Access enthalten; CC0 gilt nur für entsprechend gekennzeichnete Assets und beseitigt keine Dritt-, Persönlichkeits- oder Musikrechte. Für diesen Video-Feed daher ungeeignet, bis eigener freier Video-Bestand belegt ist." },
@@ -20,7 +20,7 @@ const references = {
 const researched = new Map([
   ["SRC-001", { classification: "aktiv verifiziert", evidence: references.archiveApi }],
   ["SRC-002", { classification: "aktiv verifiziert", evidence: references.commonsApi }],
-  ["SRC-003", { classification: "aktiv Discovery-only", evidence: references.nasaAdapter }],
+  ["SRC-003", { classification: "aktiv verifiziert", evidence: references.nasaAdapter }],
   ["SRC-007", { classification: "aktiv verifiziert", evidence: references.archiveApi }],
   ["SRC-101", { classification: "aktiv verifiziert", evidence: references.cccMedia }],
   ["SRC-102", { classification: "aktiv verifiziert", evidence: { url: "https://studio.blender.org/films/", evidence: "Blender Open Movies official films checked; film page cites CC BY 3.0 while API returns Unknown." } }],
@@ -63,7 +63,7 @@ const rows = catalog.sources.map(source => {
 });
 
 catalog.updatedAt = auditedAt;
-catalog.auditSummary = { auditedAt, classificationCounts: Object.fromEntries(["aktiv verifiziert", "aktiv Discovery-only", "integrierbar", "ungeeignet", "ungeklärt"].map(status => [status, rows.filter(row => row.classification === status).length])), note: "Status bewertet den Belegstand für diese App. Discovery-only-Adapter liefern Suchtreffer, bleiben aber technisch für Kandidatenübernahme und Ausstrahlung gesperrt; CCC-Treffer dürfen nur in den manuellen Prüfworkflow. Jede einzelne Datei braucht Rechte- und Inhaltsprüfung." };
+catalog.auditSummary = { auditedAt, classificationCounts: Object.fromEntries(["aktiv verifiziert", "aktiv Discovery-only", "integrierbar", "ungeeignet", "ungeklärt"].map(status => [status, rows.filter(row => row.classification === status).length])), note: "Status bewertet den Belegstand für diese App. Alle aktiven Adapter (inkl. CCC und NASA) übergeben Treffer ausschließlich in den manuellen Prüfworkflow. Jede einzelne Datei braucht Rechte- und Inhaltsprüfung." };
 await fs.writeFile(catalogPath, `${JSON.stringify(catalog, null, 2)}\n`);
 await fs.writeFile(path.join(root, "data", "source-audit.json"), `${JSON.stringify({ auditedAt, references, summary: catalog.auditSummary, sources: rows }, null, 2)}\n`);
 
@@ -72,7 +72,7 @@ const markdown = [
   "",
   `Stand: ${auditedAt}. Geprüft wurden alle ${rows.length} Katalogzeilen. Der Status bewertet die Beleglage für diesen konkreten Discovery-/Broadcast-Prototyp. „Aktiv verifiziert“ belegt einen getesteten Adapter, keine Freigabe beliebiger Medien.`,
   "",
-  `**Ergebnis:** ${Object.entries(catalog.auditSummary.classificationCounts).map(([key, value]) => `${value} ${key}`).join(" · ")}. 4 funktionale Suchadapter: Wikimedia Commons, Internet Archive und CCC liefern Treffer für den individuellen Prüfworkflow; NASA bleibt Discovery-only und gegen Übernahme/Ausstrahlung gesperrt. Bei CCC ist die Lizenz nicht im API-Datensatz enthalten und muss im konkreten Video oder beim Veranstalter nachgewiesen werden. Keine Quelle wurde pauschal zur Weiterverbreitung freigegeben.`,
+  `**Ergebnis:** ${Object.entries(catalog.auditSummary.classificationCounts).map(([key, value]) => `${value} ${key}`).join(" · ")}. Funktionale Suchadapter inkl. Wikimedia Commons, Internet Archive, CCC und NASA liefern Treffer für den individuellen Prüfworkflow; bei NASA und CCC müssen Rechte und Drittmaterial pro Video nachgewiesen/bestätigt werden. Keine Quelle wurde pauschal zur Weiterverbreitung freigegeben.`,
   "",
   "Die Statusangaben trennen Existenz, API/Feed, Rechte, Laufzeit 20–150 Minuten, direkte HTTPS-/Browser-/Codec-Eignung, Veröffentlichungsdatum, Zuverlässigkeit und Duplikate. Für die 94 nicht separat dokumentierten Leads ist das vorhandene Katalog-URL-Feld der einzige Beleg; deshalb stehen alle nicht erhobenen Prüffelder ausdrücklich auf „nicht geprüft“ und der Status auf „ungeklärt“. Das ist keine Aussage, dass die Institution nicht existiert.",
   "",
@@ -80,7 +80,7 @@ const markdown = [
   "",
   `- [Internet Archive Advanced Search](https://archive.org/advancedsearch.php) — bestehender, begrenzter Adapter; Rechte bleiben assetbezogen.`,
   `- [Wikimedia Commons API](https://commons.wikimedia.org/w/api.php) — bestehender Adapter; Lizenz und Drittrechte bleiben assetbezogen.`,
-  `- [NASA Image and Video Library API](https://images-api.nasa.gov/search) — Live-Suche und Asset-Manifest geprüft; ein 75m 2.677s HTTPS-MP4 mit H.264/AAC verifiziert. Kein belegter Upload-Zeitstempel oder quellweiter Rechtebeleg; Integration daher Discovery-only.`,
+  `- [NASA Image and Video Library API](https://images-api.nasa.gov/search) — Live-Suche, Asset-Manifest und metadata.json geprüft; direkte HTTPS-MP4-Quellen über images-assets.nasa.gov werden in den manuellen Prüf- und Freigabe-Workflow übernommen.`,
   `- [CCC media.ccc.de öffentliche API](https://api.media.ccc.de/public/events/search?q=climate&page=1) — echte Treffer, Laufzeit und release_date; ein aktuelles 71m 22.513s HTTPS-MP4 mit HTTP 200, Byte-Ranges und H.264 verifiziert. CCC verlangt die Lizenzprüfung im einzelnen Video oder beim Veranstalter; Adapter erlaubt daher nur die individuelle Prüfung, keine automatische Freigabe. [CCC-Lizenzhinweise](https://media.ccc.de/about.html)`,
   `- [Library of Congress API](https://www.loc.gov/apis/json-and-yaml/) — Video-Metadaten/Streaming-Services dokumentiert, öffentlich, rate-limited; kein Rechtebeleg.`,
   `- [Smithsonian Open Access FAQ](https://www.si.edu/openaccess/faq) — Video/Audio nicht generell im Open-Access-Programm.`,

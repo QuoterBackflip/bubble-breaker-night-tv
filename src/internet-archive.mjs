@@ -1,7 +1,9 @@
 import { assessSafeStreamMetadata } from "./safe-stream-filter.mjs";
 import { isNoDerivativesLicense, isNonCommercialLicense } from "./license-policy.mjs";
+import { isKnownDiscoveryPage, rememberKnownDiscoveryPage } from "./discovery-state.mjs";
 
 const SEARCH_API = "https://archive.org/advancedsearch.php";
+const SCRAPE_API = "https://archive.org/services/search/v1/scrape";
 const METADATA_API = "https://archive.org/metadata/";
 const MAX_RESULTS = 10;
 const MAX_FILL_PAGES = 5;
@@ -53,7 +55,7 @@ function estimateBitrate(file, durationSeconds) {
   return size > 0 && durationSeconds > 0 ? size * 8 / durationSeconds : null;
 }
 
-function normalizeArchiveItem(searchDoc, metadata, source = "internet-archive") {
+function normalizeArchiveItem(searchDoc, metadata, source = "internet-archive", minDurationSeconds = 1200) {
   const identifier = String(searchDoc?.identifier || "");
   if (!/^[A-Za-z0-9._-]{1,120}$/.test(identifier)) return null;
   const itemCollections = (Array.isArray(metadata?.metadata?.collection) ? metadata.metadata.collection : [metadata?.metadata?.collection]).map(value => plain(value, 100).toLowerCase());
@@ -63,7 +65,7 @@ function normalizeArchiveItem(searchDoc, metadata, source = "internet-archive") 
   const files = (Array.isArray(metadata?.files) ? metadata.files : []).filter(file => {
     const name = String(file?.name || "");
     const ext = (name.match(/\.[^.]+$/)?.[0] || "").toLowerCase();
-    return VIDEO_EXTENSIONS.has(ext) && Number(file?.length) >= 1200 && Number(file?.length) <= 9000 &&
+    return VIDEO_EXTENSIONS.has(ext) && Number(file?.length) >= minDurationSeconds && Number(file?.length) <= 9000 &&
       !/thumb|sample|preview|low\s*res/i.test(name);
   }).map(file => {
     const durationSeconds = Number(file.length);
@@ -125,6 +127,7 @@ export async function searchInternetArchive(query, fetchImpl = fetch, options = 
   const limit = Math.min(MAX_RESULTS, Math.max(1, Math.floor(Number(options.limit) || 10)));
   const startPage = Math.min(20, Math.max(1, Math.floor(Number(options.page) || 1)));
   const maxPages = options.fillQualified === true ? Math.min(MAX_FILL_PAGES, Math.max(1, Math.floor(Number(options.pages) || MAX_FILL_PAGES))) : 1;
+  const minDurationSeconds = Math.max(5 * 60, Math.min(20 * 60, Math.floor(Number(options.minDurationSeconds) || 1200)));
   const records = [];
   const seenChecksums = new Set();
   const seenIds = new Set();
@@ -149,7 +152,7 @@ export async function searchInternetArchive(query, fetchImpl = fetch, options = 
     seenIds.add(identifier);
     const metadataResponse = await fetchImpl(`${METADATA_API}${encodeURIComponent(identifier)}`, { headers: { "User-Agent": "EgoPlaceboBubbleBreaker/0.3 (local video discovery)", Accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
     if (!metadataResponse.ok) continue;
-    const record = normalizeArchiveItem(doc, await metadataResponse.json(), source);
+    const record = normalizeArchiveItem(doc, await metadataResponse.json(), source, minDurationSeconds);
     if (record) {
       funnel.durationFormatQualified += 1;
       if (!record.rightsSignalEligible) funnel.missingLicenseSignal += 1;
@@ -165,6 +168,99 @@ export async function searchInternetArchive(query, fetchImpl = fetch, options = 
     if (docs.length < limit) break;
   }
   Object.defineProperty(records, "funnel", { value: funnel, enumerable: false });
+  return records;
+}
+
+export async function scrapeInternetArchiveCollection(query, fetchImpl = fetch, options = {}) {
+  const term = plain(query, 320);
+  if (!term) throw new Error("Gib einen Suchbegriff ein.");
+  const source = ["prelinger", "opensource-movies", "fedflix"].includes(options.source) ? options.source : "internet-archive";
+  const count = Math.min(100, Math.max(10, Math.floor(Number(options.batchSize) || 50)));
+  const maxItems = Math.min(200, Math.max(1, Math.floor(Number(options.limit) || 25)));
+  const minDurationSeconds = Math.max(5 * 60, Math.min(20 * 60, Math.floor(Number(options.minDurationSeconds) || 1200)));
+  const knownPages = options.knownPages instanceof Set ? options.knownPages : new Set();
+
+  const scopedTerm = source === "prelinger" ? `collection:prelinger AND mediatype:movies AND ${term}`
+    : source === "opensource-movies" ? `collection:opensource_movies AND mediatype:movies AND ${term}`
+      : source === "fedflix" ? `collection:FedFlix AND mediatype:movies AND ${term}`
+        : `mediatype:movies AND ${term}`;
+
+  const records = [];
+  const cursorsVisited = [];
+  const funnel = { batches: 0, raw: 0, skippedKnown: 0, durationFormatQualified: 0, missingLicenseSignal: 0, duplicates: 0 };
+  let cursor = typeof options.startCursor === "string" && options.startCursor.trim() ? options.startCursor.trim() : "";
+
+  // Cursor loop without fixed 1-5 page limit; exits on cursor exhaustion, loop, or maxItems cap.
+  while (records.length < maxItems) {
+    const cursorKey = cursor ? `ia-cursor:${cursor.slice(0, 120)}` : `ia-cursor:start:${source}:${term.toLowerCase().slice(0, 60)}`;
+    if (cursor && isKnownDiscoveryPage(knownPages, cursorKey)) {
+      funnel.skippedKnown += 1;
+      break;
+    }
+
+    const params = new URLSearchParams({
+      q: scopedTerm,
+      fields: "identifier,title,creator,licenseurl,collection,date,publicdate",
+      count: String(count)
+    });
+    if (cursor) params.set("cursor", cursor);
+
+    const response = await fetchImpl(`${SCRAPE_API}?${params}`, {
+      headers: { "User-Agent": "EgoPlaceboBubbleBreaker/0.5 (local video discovery)", Accept: "application/json" },
+      signal: AbortSignal.timeout(20_000)
+    });
+    if (!response.ok) throw new Error(`Internet Archive Scrape-API antwortete mit HTTP ${response.status}.`);
+    const data = await response.json();
+    const docs = Array.isArray(data?.items) ? data.items : [];
+    funnel.batches += 1;
+    funnel.raw += docs.length;
+    rememberKnownDiscoveryPage(knownPages, cursorKey);
+    if (cursor) cursorsVisited.push(cursor);
+
+    if (!docs.length) break;
+
+    for (const doc of docs) {
+      if (records.length >= maxItems) break;
+      const identifier = String(doc?.identifier || "");
+      if (!/^[A-Za-z0-9._-]{1,120}$/.test(identifier)) continue;
+      const prefix = source === "prelinger" ? "prelinger" : source === "opensource-movies" ? "osm" : source === "fedflix" ? "fedflix" : "ia";
+      const pageKey = `${prefix}:${identifier}`;
+      if (isKnownDiscoveryPage(knownPages, pageKey)) {
+        funnel.skippedKnown += 1;
+        continue;
+      }
+
+      const metadataResponse = await fetchImpl(`${METADATA_API}${encodeURIComponent(identifier)}`, {
+        headers: { "User-Agent": "EgoPlaceboBubbleBreaker/0.5 (local video discovery)", Accept: "application/json" },
+        signal: AbortSignal.timeout(15_000)
+      });
+      if (!metadataResponse.ok) {
+        rememberKnownDiscoveryPage(knownPages, pageKey);
+        continue;
+      }
+      const record = normalizeArchiveItem(doc, await metadataResponse.json(), source, minDurationSeconds);
+      if (!record) {
+        rememberKnownDiscoveryPage(knownPages, pageKey);
+        continue;
+      }
+      funnel.durationFormatQualified += 1;
+      if (!record.rightsSignalEligible) funnel.missingLicenseSignal += 1;
+      if (isKnownDiscoveryPage(knownPages, record.pageId, record.sha1)) {
+        funnel.duplicates += 1;
+        rememberKnownDiscoveryPage(knownPages, record.pageId, record.sha1);
+        continue;
+      }
+      rememberKnownDiscoveryPage(knownPages, record.pageId, record.sha1);
+      records.push(record);
+    }
+
+    const nextCursor = typeof data?.cursor === "string" ? data.cursor.trim() : "";
+    if (!nextCursor || nextCursor === cursor) break;
+    cursor = nextCursor;
+  }
+
+  Object.defineProperty(records, "funnel", { value: funnel, enumerable: false });
+  Object.defineProperty(records, "cursorsVisited", { value: cursorsVisited, enumerable: false });
   return records;
 }
 

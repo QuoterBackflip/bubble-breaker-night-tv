@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">Bubble Breaker · Night-TV</string>
+    <string name="emergency_slate_title">Gleich geht\'s weiter</string>
+    <string name="emergency_slate_subtitle">Lokal gepuffertes Notfallbild · Verbindung oder Übergang wird vorbereitet</string>
+    <string name="playback_notification_channel">Night-TV Wiedergabe</string>
+    <string name="playback_notification_channel_desc">Hält den aktiven Night-TV-Stream im Vordergrund stabil.</string>
 </resources>

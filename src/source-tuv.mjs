@@ -21,7 +21,7 @@ export const TUV_SOURCES = Object.freeze([
   { id: "commons", name: "Wikimedia Commons", probeQuery: "science", category: "Kernquelle" },
   { id: "ccc-media", name: "CCC media.ccc.de", probeQuery: "privacy", category: "Kernquelle" },
   { id: "peertube", name: "PeerTube CC-Netzwerk", probeQuery: "documentary", category: "Kernquelle" },
-  { id: "nasa", name: "NASA Image and Video Library", probeQuery: "apollo", category: "Discovery-Quelle" },
+  { id: "nasa", name: "NASA Image and Video Library", probeQuery: "apollo", category: "Kernquelle" },
   { id: "commons-cc", name: "Wikimedia Commons · CC-Filter", probeQuery: "nature", category: "CC-Quelle" },
   { id: "opensource-movies", name: "Open Source Movies (IA · CC/PD)", probeQuery: "documentary", category: "CC-Quelle" },
   { id: "fedflix", name: "FedFlix / NARA (IA · Public Domain)", probeQuery: "science", category: "PD-Quelle" },
@@ -98,12 +98,9 @@ export function defaultTuvReport() {
   };
 }
 
-export function summarizeTuvStatus(checks, sourceId) {
+export function summarizeTuvStatus(checks) {
   if (!checks.connection || !checks.search) return "failing";
   if (!checks.usableResults) return "partial";
-  if (sourceId === "nasa") {
-    return checks.metadataComplete ? "partial" : "failing";
-  }
   const coreOk = checks.connection && checks.search && checks.usableResults && checks.directPlaybackPossible;
   if (!coreOk) return "failing";
   const allEight = Object.values(checks).every(value => value === true);
@@ -168,7 +165,7 @@ export function assessSourceTuvProbe(sourceConfig, records, mediaProbe, errorMes
   if (!datesPresent && usableResults) notes.push("Veröffentlichungsdatum fehlt in den gelieferten Stichproben.");
   if (sourceConfig.id === "ccc-media") notes.push("CCC-API liefert kein strukturiertes Lizenzfeld; Rechte müssen pro Video geprüft werden.");
   else if (!licenseInfoPresent && usableResults) notes.push("Lizenzfeld in Stichprobe nicht eindeutig maschinenlesbar.");
-  if (sourceConfig.id === "nasa") notes.push("NASA bleibt bewusst Discovery-Quelle (Rechte & Direktwiedergabe pro Asset offen).");
+  if (sourceConfig.id === "nasa") notes.push("NASA-Richtlinien verlinkt; Dritt-, Marken- und Persönlichkeitsrechte weiterhin pro Video manuell prüfen.");
   if (!notes.length) notes.push("Verbindung, Suche, Metadaten, Daten, Lizenzhinweise und Wiedergabelinks funktional.");
 
   return {

@@ -5,19 +5,24 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { canPlay, chooseDirectSource, DIRECT_STREAM_MAX_BITRATE, isSafeCccMediaUrl, isSafeCommonsMediaUrl, isSafeInternetArchiveMediaUrl } from "./src/stream-logic.mjs";
-import { commonsLimits, fetchCommonsSources, durationFitsDiscovery, searchCommons } from "./src/commons.mjs";
-import { internetArchiveLimits, isSafeInternetArchiveCaptionUrl, searchInternetArchive } from "./src/internet-archive.mjs";
+import { commonsLimits, crawlCommonsCategory, fetchCommonsSources, durationFitsDiscovery, searchCommons } from "./src/commons.mjs";
+import { internetArchiveLimits, isSafeInternetArchiveCaptionUrl, scrapeInternetArchiveCollection, searchInternetArchive } from "./src/internet-archive.mjs";
 import { isSafeNasaMediaUrl, nasaLimits, searchNasaVideos } from "./src/nasa.mjs";
 import { cccMediaLimits, searchCccVideos } from "./src/ccc-media.mjs";
-import { peerTubeLimits, searchPeerTubeVideos } from "./src/peertube.mjs";
+import { getPeerTubeInstances, isSafePeerTubeMediaUrl, peerTubeLimits, searchPeerTubeVideos } from "./src/peertube.mjs";
 import { blenderOpenMovieLimits, isSafeBlenderMediaUrl, searchBlenderOpenMovies } from "./src/blender-open-movies.mjs";
-import { isSafePeerTubeMediaUrl } from "./src/peertube.mjs";
+import { europeanaLimits, isSafeEuropeanaMediaUrl, searchEuropeanaVideos } from "./src/europeana.mjs";
+import { isSafeLocMediaUrl, locLimits, searchLocVideos } from "./src/loc.mjs";
+import { openImagesAdapterStatus } from "./src/open-images.mjs";
+import { scoreCandidateForReview } from "./src/candidate-ranking.mjs";
+import { createNightlyScheduler, normalizeScheduleConfig } from "./src/night-scheduler.mjs";
+import { createChatPollManager, sanitizeChannelName } from "./src/chat-poll.mjs";
 import { toWebVtt } from "./src/subtitles.mjs";
 import { createSearchRateLimiter } from "./src/search-rate-limit.mjs";
 import { assessSafeStreamMetadata } from "./src/safe-stream-filter.mjs";
 import { isNonCommercialLicense } from "./src/license-policy.mjs";
 import { getAutoRightsEvidence } from "./src/rights-evidence.mjs";
-import { canStageDiscoveryDuration, classifyDiscoveryDuration, rememberKnownDiscoveryPage } from "./src/discovery-state.mjs";
+import { canStageDiscoveryDuration, classifyDiscoveryDuration, isKnownDiscoveryPage, isWithinDiscoveryDurationWindow, rememberKnownDiscoveryPage, resolveDurationWindow } from "./src/discovery-state.mjs";
 import { classifyVideoType, VIDEO_TYPES, videoTypeLabel } from "./src/video-taxonomy.mjs";
 import { evaluateVideoQuality } from "./src/quality-gate.mjs";
 import { buildNightProgram } from "./src/night-program.mjs";
@@ -34,6 +39,9 @@ const watchlistPath = path.join(dataDir, "watchlist.json");
 const historyPath = path.join(dataDir, "history.json");
 const sourceTuvPath = path.join(dataDir, "source-tuv.json");
 const nightProgramPath = path.join(dataDir, "night-program.json");
+const nightSchedulePath = path.join(dataDir, "night-schedule.json");
+const broadcastSettingsPath = path.join(dataDir, "broadcast-settings.json");
+const discoveryCursorsPath = path.join(dataDir, "discovery-cursors.json");
 const port = Number(process.env.PORT || 3000);
 const mimeTypes = {
   ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -162,6 +170,346 @@ async function saveNightProgramState(state) {
   await fs.writeFile(nightProgramPath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
   return state;
 }
+
+let scheduleConfig = normalizeScheduleConfig(await readJsonOrDefault(nightSchedulePath, {}));
+async function saveScheduleConfig(nextConfig) {
+  scheduleConfig = normalizeScheduleConfig(nextConfig);
+  await fs.writeFile(nightSchedulePath, `${JSON.stringify(scheduleConfig, null, 2)}\n`, "utf8");
+  return scheduleConfig;
+}
+
+const rawBroadcastSettings = await readJsonOrDefault(broadcastSettingsPath, { lowerThirdEnabled: true, bumperEnabled: true });
+let broadcastSettings = {
+  lowerThirdEnabled: rawBroadcastSettings?.lowerThirdEnabled !== false,
+  bumperEnabled: rawBroadcastSettings?.bumperEnabled !== false
+};
+async function saveBroadcastSettings(nextSettings) {
+  broadcastSettings = {
+    lowerThirdEnabled: nextSettings?.lowerThirdEnabled !== false,
+    bumperEnabled: nextSettings?.bumperEnabled !== false
+  };
+  await fs.writeFile(broadcastSettingsPath, `${JSON.stringify(broadcastSettings, null, 2)}\n`, "utf8");
+  return broadcastSettings;
+}
+
+const savedKnownCursorList = await readJsonOrDefault(discoveryCursorsPath, []);
+const knownDiscoveryCursors = new Set(Array.isArray(savedKnownCursorList) ? savedKnownCursorList.filter(v => typeof v === "string").slice(-5000) : []);
+async function saveDiscoveryCursors() {
+  await fs.writeFile(discoveryCursorsPath, `${JSON.stringify([...knownDiscoveryCursors].slice(-5000), null, 2)}\n`, "utf8");
+}
+
+function buildKnownCatalogSet(items) {
+  const archivePrefix = entry => entry.provider === "prelinger" ? "prelinger" : entry.provider === "opensource-movies" ? "osm" : entry.provider === "fedflix" ? "fedflix" : "ia";
+  return new Set(items.flatMap(item => [
+    item.archiveIdentifier ? `${archivePrefix(item)}:${item.archiveIdentifier}` : String(item.commonsPageId || ""),
+    item.cccGuid ? `ccc:${item.cccGuid}` : "",
+    item.nasaId ? `nasa:${item.nasaId}` : "",
+    item.europeanaId ? `eu:${String(item.europeanaId).replace(/^\/+/, "")}` : "",
+    item.locId ? `loc:${item.locId}` : "",
+    item.peerTubePageId || (item.peerTubeInstance && item.peerTubeUuid ? `pt:${new URL(item.peerTubeInstance).hostname}:${item.peerTubeUuid}` : ""),
+    item.sourceSha1 ? `sha1:${String(item.sourceSha1).toLowerCase()}` : ""
+  ].filter(Boolean)));
+}
+
+async function stageDiscoveryRecord(record, items, known, { shortAcceptedOverride = false, queryFallback = "", searchSessionId = "" } = {}) {
+  const pageId = String(record?.pageId || "");
+  if (!pageId || !record) return { pageId, outcome: "missing" };
+  if (isNonCommercialLicense(record)) {
+    return { pageId, title: record.title, outcome: "non-commercial-excluded", blockedReason: "Nichtkommerzielle Lizenzen (NC) sind von diesem Night-TV-Workflow ausgeschlossen." };
+  }
+  if (record.provider === "nasa" && !isSafeNasaMediaUrl(record.directMediaUrl)) {
+    return { pageId, title: record.title, outcome: "discovery-only", blockedReason: "Keine direkte Videovorschau verfügbar." };
+  }
+  if (record.contentSafety?.state === "exclude") {
+    return { pageId, title: record.title, outcome: "excluded", blockedReason: (record.contentSafety.reasons || []).join(" · ") };
+  }
+  if (known.has(pageId) || (record.sha1 && known.has(`sha1:${String(record.sha1).toLowerCase()}`))) {
+    return { pageId, outcome: "duplicate" };
+  }
+  if (record.provider !== "nasa" && !canStageDiscoveryDuration(record.durationSeconds, shortAcceptedOverride)) {
+    return {
+      pageId,
+      title: record.title,
+      outcome: "duration-blocked",
+      blockedReason: record.durationSeconds == null
+        ? "Laufzeit unbekannt; nicht übernommen."
+        : record.durationSeconds > 9_000 ? "Länger als 150 Minuten; nicht übernommen."
+          : "Kürzer als 20 Minuten; nur mit ausdrücklicher Kurzvideo-Ausnahme übernehmbar."
+    };
+  }
+
+  const id = randomUUID();
+  const genre = boundedText(record.discoveryQuery || queryFallback, 80) || "International";
+  const nowIso = new Date().toISOString();
+
+  if (record.provider === "nasa") {
+    const shortAccepted = Number.isFinite(Number(record.durationSeconds)) && Number(record.durationSeconds) > 0 && Number(record.durationSeconds) < 1_200 && shortAcceptedOverride;
+    const item = {
+      id, provider: "nasa", nasaId: record.nasaId, title: record.title, genre,
+      source: "NASA Image and Video Library · individuelle Rechteprüfung erforderlich", workflowArea: "review",
+      searchSessionId, status: "candidate", redistribution: false, file: "",
+      originalPageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl, thumbnailUrl: record.thumbnailUrl || "",
+      width: record.width ?? null, height: record.height ?? null, mime: "video/mp4", creator: record.creator,
+      attribution: record.attribution, licenseName: "NASA-Herkunft ist keine Rechtefreigabe; Rechte pro Asset prüfen", licenseUrl: record.licenseUrl || "",
+      description: record.description, categories: record.categories, contentLabels: [], contentSafety: record.contentSafety,
+      country: record.country || "", descriptionLanguage: record.language || "",
+      videoType: record.videoType || classifyVideoType(record.categories),
+      videoTypeEvidence: record.videoType && record.videoType !== "unknown" ? "NASA-Keywords" : "unbekannt",
+      durationSeconds: record.durationSeconds, publishedAt: "", publishedDateKind: record.publishedDateKind, workDate: record.workDate,
+      shortDurationException: shortAccepted,
+      shortDurationExceptionReviewedAt: shortAccepted ? nowIso : "",
+      durationState: record.durationSeconds ? "verified-by-source-metadata" : "unverified", directStreamState: "metadata-ready", rightsEvidenceUrl: "", rightsHolder: "", rightsNote: "",
+      blockedReason: "Vor der Nutzerbestätigung Drittmaterial, Musik, Marken-, Persönlichkeits- und konkrete Twitch-/Kick-Rechte für dieses Asset prüfen. Ein Rechtebeleg-Link ist optional.",
+      rightsEvidence: "", rightsReview: null, addedAt: nowIso
+    };
+    items.push(item); rememberKnownDiscoveryPage(known, pageId, "");
+    return { pageId, id, title: item.title, outcome: "metadata-ready", blockedReason: item.blockedReason };
+  }
+
+  if (record.provider === "ccc-media") {
+    const shortAccepted = record.durationSeconds < 1_200 && shortAcceptedOverride;
+    const item = {
+      id, provider: "ccc-media", cccGuid: record.cccGuid, title: record.title,
+      genre, source: "CCC media.ccc.de · Lizenz individuell prüfen",
+      workflowArea: "review", searchSessionId, status: "candidate", redistribution: false, file: "",
+      originalPageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl, mime: record.mime, creator: record.creator,
+      attribution: record.attribution, licenseName: record.licenseName, licenseId: "", licenseUrl: "", description: record.description,
+      categories: record.categories, contentLabels: [], contentSafety: record.contentSafety, country: record.country,
+      descriptionLanguage: record.language, durationSeconds: record.durationSeconds, publishedAt: record.publishedAt,
+      publishedDateKind: record.publishedDateKind, videoType: record.videoType || classifyVideoType(record.categories),
+      shortDurationException: shortAccepted,
+      shortDurationExceptionReviewedAt: shortAccepted ? nowIso : "",
+      videoTypeEvidence: "CCC-API-Metadaten", durationState: "verified-by-source-metadata", directStreamState: "metadata-ready",
+      blockedReason: "Vor der Nutzerbestätigung Bild-, Musik- und Drittrechte für dieses Video sowie Twitch-/Kick-Nutzung prüfen. Ein Lizenz-Link ist optional.",
+      rightsEvidence: "", rightsEvidenceUrl: "", rightsHolder: "", rightsNote: "",
+      rightsReview: null, addedAt: nowIso
+    };
+    items.push(item); rememberKnownDiscoveryPage(known, pageId, "");
+    return { pageId, id, title: item.title, outcome: "metadata-ready", blockedReason: item.blockedReason };
+  }
+
+  if (["internet-archive", "prelinger", "opensource-movies", "fedflix"].includes(record.provider)) {
+    const sourceText = record.provider === "prelinger"
+      ? "Prelinger Archives · Internet Archive · noch ungeprüft"
+      : record.provider === "opensource-movies"
+        ? "Open Source Movies · Internet Archive · noch ungeprüft"
+        : record.provider === "fedflix"
+          ? "FedFlix / NARA · Internet Archive · noch ungeprüft"
+          : "Internet Archive · noch ungeprüft";
+    const item = {
+      id, provider: record.provider, archiveIdentifier: record.archiveIdentifier, sourceCollection: record.sourceCollection || "", title: record.title,
+      workflowArea: "review", searchSessionId,
+      genre, source: sourceText,
+      status: "candidate", redistribution: false, file: "", originalPageUrl: record.pageUrl, archivePageUrl: record.pageUrl,
+      directMediaUrl: record.fileUrl, directSources: record.directSources,
+      selectedDirectSourceUrl: chooseDirectSource({ ...record, archiveIdentifier: record.archiveIdentifier })?.url || "",
+      captions: record.captions || record.germanCaptions || [], germanCaptions: record.germanCaptions || [],
+      videoType: record.videoType || classifyVideoType(record.categories),
+      videoTypeEvidence: record.videoType && record.videoType !== "unknown" ? "explizite Quellenkategorie" : "unbekannt",
+      mime: record.mime, creator: record.creator, attribution: record.attribution, licenseName: record.licenseName,
+      licenseId: record.licenseId, licenseUrl: record.licenseUrl, rightsSignalEligible: record.rightsSignalEligible === true, noDerivatives: record.noDerivatives === true, usageTerms: record.usageTerms, description: record.description,
+      originalSize: record.size, sourceSha1: record.sha1, categories: record.categories, contentLabels: [], contentSafety: record.contentSafety,
+      country: record.country, descriptionLanguage: record.language, durationSeconds: record.durationSeconds,
+      publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, archivePublishedAt: record.archivePublishedAt, workDate: record.workDate,
+      shortDurationException: record.durationSeconds < 1_200 && shortAcceptedOverride,
+      shortDurationExceptionReviewedAt: record.durationSeconds < 1_200 && shortAcceptedOverride ? nowIso : "",
+      durationState: "verified-by-file-metadata", directStreamState: "metadata-ready",
+      blockedReason: record.noDerivatives ? "CC BY-ND: nur unverändert und mit Attribution/Lizenzlink weitergeben; Lizenzbedingungen vor Freigabe bestätigen. Weitere Inhalts-, Musik-, Drittrechte- und Twitch-/Kick-Prüfung fehlt." : record.rightsSignalEligible ? "Direktstream bereit zur Prüfung. Inhalts- und Twitch-/Kick-Rechtefreigabe fehlen." : "Keine verlässliche maschinenlesbare Freigabe; Kandidat bleibt gesperrt.",
+      licenseEvidenceUrl: record.licenseUrl || "", rightsEvidence: record.licenseUrl || record.pageUrl, rightsReview: null, addedAt: nowIso
+    };
+    items.push(item); rememberKnownDiscoveryPage(known, pageId, record.sha1);
+    return { pageId, id, title: item.title, outcome: "metadata-ready", blockedReason: item.blockedReason };
+  }
+
+  if (["peertube", "blender-open-movies"].includes(record.provider)) {
+    const shortAccepted = record.durationSeconds < 1_200 && shortAcceptedOverride;
+    const item = {
+      id, provider: record.provider, blenderMovieId: record.blenderMovieId || "", peerTubeUuid: record.peerTubeUuid, peerTubeInstance: record.peerTubeInstance,
+      peerTubePageId: record.pageId, title: record.title, genre,
+      source: record.provider === "blender-open-movies" ? "Blender Open Movies · offizieller PeerTube-Kanal · noch ungeprüft" : `PeerTube · ${new URL(record.peerTubeInstance).hostname} · noch ungeprüft`,
+      workflowArea: "review", searchSessionId, status: "candidate", redistribution: false, file: "",
+      originalPageUrl: record.originalPageUrl || record.pageUrl, archivePageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl, mime: record.mime, creator: record.creator,
+      attribution: record.attribution, licenseName: record.licenseName, licenseId: record.licenseId, licenseUrl: record.licenseUrl || "", rightsSignalEligible: record.rightsSignalEligible === true, licenseEvidenceUrl: record.rightsEvidenceUrl || record.licenseUrl || "", sourceLicenseLabel: record.sourceLicenseLabel || "", usageTerms: record.usageTerms || "", noDerivatives: record.noDerivatives === true,
+      description: record.description, categories: record.categories, contentLabels: record.contentLabels, contentSafety: record.contentSafety,
+      country: record.country, descriptionLanguage: record.language, durationSeconds: record.durationSeconds, publishedAt: record.publishedAt,
+      publishedDateKind: record.publishedDateKind, videoType: record.videoType || classifyVideoType(record.categories),
+      shortDurationException: shortAccepted,
+      shortDurationExceptionReviewedAt: shortAccepted ? nowIso : "",
+      videoTypeEvidence: "PeerTube-API-Metadaten", durationState: "verified-by-source-metadata", directStreamState: "metadata-ready",
+      blockedReason: record.blockedReason, rightsEvidence: record.rightsEvidenceUrl || record.pageUrl, rightsReview: null, addedAt: nowIso
+    };
+    items.push(item); rememberKnownDiscoveryPage(known, pageId, "");
+    return { pageId, id, title: item.title, outcome: "metadata-ready", blockedReason: item.blockedReason };
+  }
+
+  if (record.provider === "europeana" || record.provider === "loc") {
+    const isEu = record.provider === "europeana";
+    const shortAccepted = record.durationSeconds != null && record.durationSeconds < 1_200 && shortAcceptedOverride;
+    const item = {
+      id,
+      provider: record.provider,
+      ...(isEu ? { europeanaId: record.europeanaId } : { locId: record.locId }),
+      title: record.title,
+      genre,
+      source: isEu ? `Europeana (${record.dataProvider || "EU-Archiv"}) · noch ungeprüft` : "Library of Congress · noch ungeprüft",
+      workflowArea: "review",
+      searchSessionId,
+      status: "candidate",
+      redistribution: false,
+      file: "",
+      originalPageUrl: record.pageUrl,
+      directMediaUrl: record.directMediaUrl,
+      mime: record.mime || "video/mp4",
+      creator: record.creator || "",
+      attribution: record.attribution || record.title,
+      licenseName: record.licenseName || "",
+      licenseId: record.licenseId || "",
+      licenseUrl: record.licenseUrl || "",
+      licenseEvidenceUrl: record.licenseUrl || "",
+      rightsSignalEligible: record.rightsSignalEligible === true,
+      noDerivatives: record.noDerivatives === true,
+      usageTerms: record.usageTerms || "",
+      description: record.description || "",
+      categories: record.categories || [],
+      contentLabels: [],
+      contentSafety: record.contentSafety || { state: "review", label: "Prüfung erforderlich", reasons: [] },
+      country: record.country || "",
+      descriptionLanguage: record.language || "",
+      videoType: record.videoType || classifyVideoType(record.categories),
+      videoTypeEvidence: "Archiv-Metadaten",
+      durationSeconds: record.durationSeconds ?? null,
+      publishedAt: record.publishedAt || "",
+      publishedDateKind: record.publishedDateKind || "",
+      shortDurationException: shortAccepted,
+      shortDurationExceptionReviewedAt: shortAccepted ? nowIso : "",
+      durationState: record.durationSeconds ? "verified-by-source-metadata" : "unverified",
+      directStreamState: "metadata-ready",
+      blockedReason: record.usageTerms || "Direktstream bereit zur Prüfung. Inhalts-, Musik-, Dritt- und Twitch-/Kick-Rechte müssen einzeln bestätigt werden.",
+      rightsEvidence: record.licenseUrl || record.pageUrl,
+      rightsEvidenceUrl: "",
+      rightsHolder: "",
+      rightsNote: "",
+      rightsReview: null,
+      addedAt: nowIso
+    };
+    items.push(item); rememberKnownDiscoveryPage(known, pageId, "");
+    return { pageId, id, title: item.title, outcome: "metadata-ready", blockedReason: item.blockedReason };
+  }
+
+  const item = {
+    id, title: record.title, genre, source: "Wikimedia Commons · noch ungeprüft",
+    workflowArea: "review", searchSessionId,
+    status: "candidate", redistribution: false, file: "", commonsPageId: record.pageId,
+    commonsPageUrl: record.pageUrl, directMediaUrl: record.fileUrl, mime: record.mime,
+    creator: record.creator, credit: record.credit, attribution: record.attribution,
+    licenseName: record.licenseName, licenseId: record.licenseId, licenseUrl: record.licenseUrl, rightsSignalEligible: record.rightsSignalEligible === true, noDerivatives: record.noDerivatives === true,
+    usageTerms: record.usageTerms, description: record.description, originalSize: record.size,
+    categories: record.categories, contentLabels: record.contentLabels, contentSafety: record.contentSafety,
+    videoType: record.videoType || classifyVideoType(record.categories),
+    videoTypeEvidence: record.videoType && record.videoType !== "unknown" ? "explizite Quellenkategorie" : "unbekannt",
+    country: record.country, descriptionLanguage: record.descriptionLanguage,
+    publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind,
+    sourceTimestamp: record.timestamp, sourceSha1: record.sha1,
+    shortDurationException: record.durationSeconds < 1_200 && shortAcceptedOverride,
+    shortDurationExceptionReviewedAt: record.durationSeconds < 1_200 && shortAcceptedOverride ? nowIso : "",
+    technicalMetadata: null, directStreamState: "not-checked", blockedReason: record.noDerivatives ? "CC BY-ND: nur unverändert und mit Attribution/Lizenzlink weitergeben; Lizenzbedingungen vor Freigabe bestätigen." : "Noch nicht einzeln geprüft.",
+    rightsEvidence: record.licenseUrl || record.pageUrl, rightsReview: null, addedAt: nowIso
+  };
+  if (!record.technicallyEligible) item.blockedReason = "Kein unterstütztes, direkt abspielbares Videoformat oder kein direkter Dateilink.";
+  else if (!record.rightsSignalEligible) item.blockedReason = "Kein unterstützter maschinenlesbarer Lizenzhinweis; bleibt gesperrt.";
+  else {
+    try {
+      const sources = await fetchCommonsSources(record, fetch);
+      if (!sources.length) throw new Error("Commons hat keine unterstützte HTTPS-Videoquelle geliefert.");
+      item.directSources = sources;
+      item.selectedDirectSourceUrl = chooseDirectSource({ ...item, directSources: sources })?.url || "";
+      item.width = record.width; item.height = record.height; item.durationSeconds = record.durationSeconds;
+      item.directStreamState = "metadata-ready";
+      item.blockedReason = record.noDerivatives
+        ? "CC BY-ND: nur unverändert und mit Attribution/Lizenzlink weitergeben; Lizenzbedingungen vor Freigabe bestätigen. Inhalts-, Musik-, Drittrechte- und Twitch-/Kick-Prüfung fehlen."
+        : "Direktstream bereit zur Prüfung. Es wurde keine Videodatei heruntergeladen; Inhalts- und Rechtefreigabe fehlen.";
+    } catch (error) {
+      item.directStreamState = "blocked"; item.blockedReason = boundedText(error.message, 240) || "Commons-Varianten konnten nicht geladen werden.";
+    }
+  }
+  items.push(item); rememberKnownDiscoveryPage(known, pageId, record.sha1);
+  return { pageId, id, title: item.title, outcome: item.directStreamState, blockedReason: item.blockedReason };
+}
+
+const chatPoll = createChatPollManager();
+const nightScheduler = createNightlyScheduler({
+  getConfig: () => scheduleConfig,
+  saveConfig: saveScheduleConfig,
+  executeDiscoveryRun: async (config) => {
+    const items = await loadCatalog();
+    const known = buildKnownCatalogSet(items);
+    const minSeconds = config.includeShort5To20 ? 300 : 1200;
+    const stats = { staged: 0, duplicate: 0, outside: 0, unknown: 0, noRightsSignal: 0, excluded: 0, unsupported: 0, failures: 0 };
+    const sourceErrors = [];
+    const candidates = [];
+
+    for (const src of config.sources) {
+      try {
+        let found = [];
+        if (["internet-archive", "opensource-movies", "fedflix", "prelinger"].includes(src)) {
+          found = await searchInternetArchive(config.query, fetch, { limit: 10, page: 1, source: src, fillQualified: true, pages: 5, minDurationSeconds: minSeconds });
+        } else if (src === "ccc-media") {
+          found = await searchCccVideos(config.query, fetch, { limit: 10, page: 1, fillQualified: true, pages: 5, minDurationSeconds: minSeconds });
+        } else if (src === "peertube") {
+          found = await searchPeerTubeVideos(config.query, fetch, { limit: 10, page: 1, pages: 3, minDurationSeconds: minSeconds });
+        } else if (src === "blender-open-movies") {
+          found = await searchBlenderOpenMovies(config.query, fetch, { limit: 5 });
+        } else if (src === "europeana") {
+          found = await searchEuropeanaVideos(config.query, fetch, { limit: 10, page: 1, minDurationSeconds: minSeconds });
+        } else if (src === "loc") {
+          found = await searchLocVideos(config.query, fetch, { limit: 10, page: 1, minDurationSeconds: minSeconds });
+        } else {
+          found = await searchCommons(config.query, fetch, { limit: 10, passes: 2, page: 1, fillQualified: true, ccRestreamOnly: src === "commons-cc", minDurationSeconds: minSeconds });
+        }
+        for (const rec of found) candidates.push({ ...rec, provider: src, discoveryQuery: config.query });
+      } catch (err) {
+        stats.failures += 1;
+        sourceErrors.push(`${src}: ${err?.message || "Fehler"}`);
+      }
+    }
+
+    let stagedCount = 0;
+    let skippedDuplicates = 0;
+    const stagedIds = [];
+    for (const rec of candidates) {
+      if (stagedCount >= 25) break;
+      const outcome = await stageDiscoveryRecord(rec, items, known, {
+        shortAcceptedOverride: false,
+        queryFallback: config.query,
+        searchSessionId: `nightly-${Date.now()}`
+      });
+      if (outcome.id) {
+        stagedCount += 1;
+        stats.staged += 1;
+        stagedIds.push(outcome.id);
+      } else if (outcome.outcome === "duplicate") {
+        skippedDuplicates += 1;
+        stats.duplicate += 1;
+      } else if (outcome.outcome === "excluded") {
+        stats.excluded += 1;
+      } else if (outcome.outcome === "duration-blocked") {
+        stats.outside += 1;
+      } else {
+        stats.unsupported += 1;
+      }
+    }
+    if (stagedCount > 0) {
+      await saveCatalog(items);
+      for (const sid of stagedIds) {
+        const stagedItem = items.find(entry => entry.id === sid);
+        if (stagedItem) await appendHistory({ ...stagedItem, kind: "discovered", pageUrl: stagedItem.originalPageUrl || stagedItem.commonsPageUrl || stagedItem.archivePageUrl });
+      }
+    }
+    return { stagedCount, skippedDuplicates, filterStats: stats, sourceErrors };
+  }
+});
+nightScheduler.start();
+
 let playbackState = { status: "stopped", updatedAt: new Date().toISOString(), error: "", itemId: null, currentTime: 0 };
 let playbackOrder = [];
 let playbackShuffle = false;
@@ -264,7 +612,13 @@ async function handle(req, res) {
     return sendJson(res, 200, items.map(({ file, ...item }) => {
       const hasLocalFile = Boolean(file);
       const playable = canPlay({ ...item, file });
-      return { ...item, hasLocalFile, playable, quality: evaluateVideoQuality({ ...item, hasLocalFile }) };
+      return {
+        ...item,
+        hasLocalFile,
+        playable,
+        quality: evaluateVideoQuality({ ...item, hasLocalFile }),
+        ranking: scoreCandidateForReview(item, items)
+      };
     }));
   }
   if (url.pathname === "/api/watchlist" && req.method === "GET") {
@@ -399,14 +753,64 @@ async function handle(req, res) {
     const sources = catalog.sources.filter(source => source.review?.adapterStatus?.startsWith("active-") && providerById[source.id])
       .map(source => ({ id: source.id, provider: providerById[source.id], name: source.name, adapterStatus: source.review.adapterStatus,
         discoveryOnly: source.review.adapterStatus === "active-discovery-only" }));
+    const peerTubeCount = getPeerTubeInstances().length;
     sources.push(
       { id: "COMMONS-CC", provider: "commons-cc", name: "Wikimedia Commons · CC BY / CC BY-SA / CC0", adapterStatus: "active-manual-rate-limited", discoveryOnly: false },
       { id: "IA-OPENSOURCE-MOVIES", provider: "opensource-movies", name: "Open Source Movies (IA · CC/PD)", adapterStatus: "active-manual-rate-limited", discoveryOnly: false },
       { id: "IA-FEDFLIX", provider: "fedflix", name: "FedFlix / NARA (IA · Public Domain)", adapterStatus: "active-manual-rate-limited", discoveryOnly: false },
-      { id: "PEERTUBE-PILOT", provider: "peertube", name: `PeerTube CC-Netzwerk · ${peerTubeLimits.instances.length} Instanzen (ohne NC)`, adapterStatus: "active-review-only", discoveryOnly: false }
+      { id: "PEERTUBE-PILOT", provider: "peertube", name: `PeerTube CC-Netzwerk · ${peerTubeCount} Instanzen (ohne NC)`, adapterStatus: "active-review-only", discoveryOnly: false }
     );
-    return sendJson(res, 200, { sources, cataloguedLeads: catalog.cataloguedCount - 6, verifiedSourceCount: sources.length,
+    const hasEuropeanaKey = Boolean(String(process.env.EUROPEANA_API_KEY || "").trim());
+    const additionalAdapters = [
+      { id: "EUROPEANA-VIDEO", provider: "europeana", name: "Europeana · Video (CC/PD, ohne NC)", enabled: hasEuropeanaKey, adapterStatus: hasEuropeanaKey ? "active-review-only" : "requires-api-key", requiresApiKey: true, discoveryOnly: false },
+      { id: "LOC-FILM-VIDEO", provider: "loc", name: "Library of Congress · Film & Videos", enabled: true, adapterStatus: "active-review-only", requiresApiKey: false, discoveryOnly: false },
+      { ...openImagesAdapterStatus, provider: "open-images" }
+    ];
+    return sendJson(res, 200, { sources, additionalAdapters, cataloguedLeads: catalog.cataloguedCount - 6, verifiedSourceCount: sources.length,
       broadcastReadyAdapters: sources.filter(source => !source.discoveryOnly && source.provider !== "peertube").length });
+  }
+  if (url.pathname === "/api/discovery-schedule" && req.method === "GET") {
+    return sendJson(res, 200, { config: scheduleConfig, running: nightScheduler.isRunning() });
+  }
+  if (url.pathname === "/api/discovery-schedule" && req.method === "POST") {
+    const body = await readJsonBody(req, 16 * 1024);
+    const updated = await saveScheduleConfig({ ...scheduleConfig, ...body, runs: scheduleConfig.runs, lastRunAt: scheduleConfig.lastRunAt, lastRunDayKey: scheduleConfig.lastRunDayKey });
+    return sendJson(res, 200, { ok: true, config: updated, running: nightScheduler.isRunning() });
+  }
+  if (url.pathname === "/api/discovery-schedule/run-now" && req.method === "POST") {
+    const result = await nightScheduler.runOnce("manual-trigger");
+    return sendJson(res, result.started ? 200 : 409, result);
+  }
+  if (url.pathname === "/api/chat-poll" && req.method === "GET") {
+    return sendJson(res, 200, chatPoll.getStatus());
+  }
+  if (url.pathname === "/api/chat-poll/start" && req.method === "POST") {
+    const body = await readJsonBody(req, 16 * 1024).catch(() => ({}));
+    const status = chatPoll.start({
+      twitchChannel: typeof body?.twitchChannel === "string" ? sanitizeChannelName(body.twitchChannel) : undefined,
+      kickChannel: typeof body?.kickChannel === "string" ? sanitizeChannelName(body.kickChannel) : undefined,
+      topics: Array.isArray(body?.topics) ? body.topics : undefined,
+      connectIrc: body?.connectIrc !== false
+    });
+    return sendJson(res, 200, status);
+  }
+  if (url.pathname === "/api/chat-poll/stop" && req.method === "POST") {
+    return sendJson(res, 200, chatPoll.stop());
+  }
+  if (url.pathname === "/api/chat-poll/vote" && req.method === "POST") {
+    const body = await readJsonBody(req, 8 * 1024);
+    const recorded = chatPoll.recordVote(body?.user, body?.choice);
+    return sendJson(res, recorded ? 200 : 400, { ok: recorded, status: chatPoll.getStatus() });
+  }
+  if (url.pathname === "/api/chat-poll/apply-queue" && req.method === "POST") {
+    return serializePlayback(async () => {
+      const catalog = await loadCatalog();
+      const reordered = chatPoll.applyWinnerToApprovedQueue(catalog);
+      playbackOrder = reordered.map(item => item.id).filter(id => id !== playbackState.itemId);
+      await savePlayback();
+      const status = chatPoll.getStatus();
+      return sendJson(res, 200, { ok: true, order: playbackOrder, winnerTopic: status.winnerTopic, status });
+    });
   }
   if (url.pathname === "/api/playback" && req.method === "GET") return sendJson(res, 200, { ...playbackState, order: playbackOrder, shuffle: playbackShuffle, played: playbackPlayed, sessionId: playbackSessionId });
   if (url.pathname === "/api/playback/shuffle" && req.method === "POST") {
@@ -472,26 +876,49 @@ async function handle(req, res) {
     await savePlayback();
     return sendJson(res, 200, playbackState);
   }
+  if (url.pathname === "/api/broadcast/settings" && req.method === "POST") {
+    const body = await readJsonBody(req, 8 * 1024);
+    const updated = await saveBroadcastSettings({
+      lowerThirdEnabled: body?.lowerThirdEnabled !== undefined ? Boolean(body.lowerThirdEnabled) : broadcastSettings.lowerThirdEnabled,
+      bumperEnabled: body?.bumperEnabled !== undefined ? Boolean(body.bumperEnabled) : broadcastSettings.bumperEnabled
+    });
+    return sendJson(res, 200, { ok: true, ...updated });
+  }
   if (url.pathname === "/api/broadcast" && req.method === "GET") {
     const items = await loadCatalog();
+    const itemMeta = {};
     const approved = items.filter(item => item.workflowArea === "send-list" && canPlay(item)).map(item => {
-      const direct = !item.file && Boolean((item.commonsPageId && isSafeCommonsMediaUrl(item.directMediaUrl)) || (item.archiveIdentifier && isSafeInternetArchiveMediaUrl(item.directMediaUrl)) || (item.cccGuid && isSafeCccMediaUrl(item.directMediaUrl)) || (item.peerTubeUuid && (item.provider === "blender-open-movies" ? isSafeBlenderMediaUrl(item.directMediaUrl, item.peerTubeUuid) : isSafePeerTubeMediaUrl(item.directMediaUrl, item.peerTubeInstance))));
-      const chosen = direct && !item.cccGuid ? chooseDirectSource(item) : null;
-      const mediaUrl = direct ? item.cccGuid || item.peerTubeUuid ? item.directMediaUrl : chosen.url : `/media/${encodeURIComponent(item.file)}`;
-      const playbackAlternatives = direct && !item.cccGuid && !item.peerTubeUuid ? (item.directSources || [])
+      const direct = !item.file && Boolean((item.commonsPageId && isSafeCommonsMediaUrl(item.directMediaUrl)) || (item.archiveIdentifier && isSafeInternetArchiveMediaUrl(item.directMediaUrl)) || (item.cccGuid && isSafeCccMediaUrl(item.directMediaUrl)) || (item.nasaId && isSafeNasaMediaUrl(item.directMediaUrl)) || (item.europeanaId && isSafeEuropeanaMediaUrl(item.directMediaUrl)) || (item.locId && isSafeLocMediaUrl(item.directMediaUrl)) || (item.peerTubeUuid && (item.provider === "blender-open-movies" ? isSafeBlenderMediaUrl(item.directMediaUrl, item.peerTubeUuid) : isSafePeerTubeMediaUrl(item.directMediaUrl, item.peerTubeInstance))));
+      const chosen = direct && !item.cccGuid && !item.peerTubeUuid && !item.nasaId && !item.europeanaId && !item.locId ? chooseDirectSource(item) : null;
+      const mediaUrl = direct ? (item.cccGuid || item.peerTubeUuid || item.nasaId || item.europeanaId || item.locId ? item.directMediaUrl : chosen.url) : `/media/${encodeURIComponent(item.file)}`;
+      const playbackAlternatives = direct && !item.cccGuid && !item.peerTubeUuid && !item.nasaId && !item.europeanaId && !item.locId ? (item.directSources || [])
         .filter(source => source.url !== chosen.url && Number.isFinite(Number(source.bitrate)) && Number(source.bitrate) > 0 && Number(source.bitrate) < Number(chosen.bitrate) && Number(source.bitrate) <= DIRECT_STREAM_MAX_BITRATE &&
           (item.commonsPageId ? isSafeCommonsMediaUrl(source.url) : isSafeInternetArchiveMediaUrl(source.url)))
         .sort((a, b) => Number(a.bitrate) - Number(b.bitrate))
         .map(source => ({ url: source.url, label: source.label || "niedrigere Qualität", bitrate: Number(source.bitrate) })) : [];
+      const creatorText = item.attribution || item.credit || item.creator || "";
+      const licenseText = [item.licenseId || item.licenseName || "", item.licenseUrl || ""].filter(Boolean).join(" · ") || item.source || "";
+      itemMeta[item.id] = {
+        source: item.source || item.provider || "",
+        creator: creatorText,
+        license: licenseText,
+        attribution: item.attribution || creatorText || ""
+      };
       return { id: item.id, title: item.title, genre: item.genre || "", mediaUrl,
         playbackAlternatives,
         captionsUrl: direct && item.archiveIdentifier && Array.isArray(item.captions) && item.captions.some(caption => caption.language === "en" && isSafeInternetArchiveCaptionUrl(caption.url, item.archiveIdentifier)) ? `/api/captions/${encodeURIComponent(item.id)}/en` : "",
         videoType: item.videoType || "unknown", videoTypeLabel: videoTypeLabel(item.videoType),
-        streamMode: direct ? "direct-https" : "local", sourceLabel: chosen?.label || (item.cccGuid ? "CCC MP4" : item.peerTubeUuid ? "PeerTube MP4" : direct ? "Original" : "Lokale Datei"),
+        streamMode: direct ? "direct-https" : "local", sourceLabel: chosen?.label || (item.cccGuid ? "CCC MP4" : item.peerTubeUuid ? "PeerTube MP4" : item.nasaId ? "NASA MP4" : item.europeanaId ? "Europeana MP4" : item.locId ? "Library of Congress MP4" : direct ? "Original" : "Lokale Datei"),
         estimatedBitrate: chosen?.bitrate ?? null, width: chosen?.width || item.width || null, height: chosen?.height || item.height || null,
-        creator: item.attribution || item.credit || item.creator || "", license: [item.licenseId || item.licenseName || "", item.licenseUrl || ""].filter(Boolean).join(" · ") || item.source || "" };
+        creator: creatorText, license: licenseText };
     });
-    return sendJson(res, 200, { items: approved, playback: { ...playbackState, order: playbackOrder, shuffle: playbackShuffle, played: playbackPlayed, sessionId: playbackSessionId } });
+    return sendJson(res, 200, {
+      items: approved,
+      itemMeta,
+      lowerThirdEnabled: broadcastSettings.lowerThirdEnabled,
+      bumperEnabled: broadcastSettings.bumperEnabled,
+      playback: { ...playbackState, order: playbackOrder, shuffle: playbackShuffle, played: playbackPlayed, sessionId: playbackSessionId }
+    });
   }
   const captionsMatch = /^\/api\/captions\/([0-9a-f-]{36})\/en$/.exec(url.pathname);
   if (captionsMatch && req.method === "GET") {
@@ -513,15 +940,17 @@ async function handle(req, res) {
     const body = await readJsonBody(req, 8 * 1024);
     const query = boundedText(body?.query, 320);
     if (!query) return sendJson(res, 400, { error: "Gib einen Suchbegriff ein." });
-    const source = ["commons", "commons-cc", "internet-archive", "opensource-movies", "fedflix", "prelinger", "blender-open-movies", "nasa", "ccc-media", "peertube"].includes(body?.source) ? body.source : "commons";
+    const source = ["commons", "commons-cc", "internet-archive", "opensource-movies", "fedflix", "prelinger", "blender-open-movies", "nasa", "ccc-media", "peertube", "europeana", "loc"].includes(body?.source) ? body.source : "commons";
     const requestedVideoType = String(body?.videoType || "all");
     if (requestedVideoType !== "all" && !VIDEO_TYPES.some(type => type.id === requestedVideoType)) return sendJson(res, 400, { error: "Unbekannte Videoart." });
+    const includeShort5To20 = body?.includeShort5To20 === true;
+    const durationWindow = resolveDurationWindow(includeShort5To20);
     const limit = Number(body?.limit ?? 10);
     const passes = Number(body?.passes ?? 1);
     const page = Number(body?.page ?? 1);
     const archiveFamily = ["internet-archive", "opensource-movies", "fedflix", "prelinger"];
-    const maxLimit = archiveFamily.includes(source) ? internetArchiveLimits.maxResults : source === "blender-open-movies" ? blenderOpenMovieLimits.maxResults : source === "nasa" ? nasaLimits.maxResults : source === "ccc-media" ? cccMediaLimits.maxResults : source === "peertube" ? peerTubeLimits.maxResults : commonsLimits.maxResults;
-    if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit || !Number.isInteger(passes) || passes < 1 || passes > ([...archiveFamily, "blender-open-movies", "nasa", "ccc-media", "peertube"].includes(source) ? 1 : commonsLimits.maxSearchPasses) || !Number.isInteger(page) || page < 1 || page > 20) {
+    const maxLimit = archiveFamily.includes(source) ? internetArchiveLimits.maxResults : source === "blender-open-movies" ? blenderOpenMovieLimits.maxResults : source === "nasa" ? nasaLimits.maxResults : source === "ccc-media" ? cccMediaLimits.maxResults : source === "peertube" ? peerTubeLimits.maxResults : source === "europeana" ? europeanaLimits.maxResults : source === "loc" ? locLimits.maxResults : commonsLimits.maxResults;
+    if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit || !Number.isInteger(passes) || passes < 1 || passes > ([...archiveFamily, "blender-open-movies", "nasa", "ccc-media", "peertube", "europeana", "loc"].includes(source) ? 1 : commonsLimits.maxSearchPasses) || !Number.isInteger(page) || page < 1 || page > 20) {
       return sendJson(res, 400, { error: `Treffer je Durchlauf: 1–${commonsLimits.maxResults}; Durchläufe: 1–${commonsLimits.maxSearchPasses}.` });
     }
     if (!discoverySearchLimiter.allow()) {
@@ -530,14 +959,22 @@ async function handle(req, res) {
     discoveryRunning = true;
     try {
       if (archiveFamily.includes(source)) {
-        const found = await searchInternetArchive(query, fetch, { limit, page, source, fillQualified: true, pages: 5 });
+        const useScrapeCursor = body?.useScrapeCursor === true;
+        const found = useScrapeCursor
+          ? await scrapeInternetArchiveCollection(query, fetch, { limit, source, minDurationSeconds: durationWindow.minSeconds, knownPages: knownDiscoveryCursors })
+          : await searchInternetArchive(query, fetch, { limit, page, source, fillQualified: true, pages: 5, minDurationSeconds: durationWindow.minSeconds });
+        if (useScrapeCursor) await saveDiscoveryCursors();
         for (const record of found) discoveryRecords.set(record.pageId, { ...record, discoveryQuery: query });
         while (discoveryRecords.size > 5_000) discoveryRecords.delete(discoveryRecords.keys().next().value);
         const items = await loadCatalog();
         const archivePrefix = entry => entry.provider === "prelinger" ? "prelinger" : entry.provider === "opensource-movies" ? "osm" : entry.provider === "fedflix" ? "fedflix" : "ia";
-        const known = new Set(items.flatMap(item => [item.archiveIdentifier ? `${archivePrefix(item)}:${item.archiveIdentifier}` : item.commonsPageId ? String(item.commonsPageId) : "", item.sourceSha1 ? `sha1:${String(item.sourceSha1).toLowerCase()}` : ""].filter(Boolean)));
+        const known = new Set();
+        for (const item of items) {
+          const pageKey = item.archiveIdentifier ? `${archivePrefix(item)}:${item.archiveIdentifier}` : item.commonsPageId ? String(item.commonsPageId) : "";
+          rememberKnownDiscoveryPage(known, pageKey, item.sourceSha1 || "");
+        }
         const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
-        return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes: 1, resultCap: limit, funnel: found.funnel, results: records.map(record => {
+        return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, durationWindow, requestedLimit: limit, passes: 1, resultCap: limit, funnel: found.funnel, results: records.map(record => {
           const dto = {
             pageId: record.pageId, provider: source, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.fileUrl, sha1: record.sha1, creator: record.creator, videoType: record.videoType,
             country: record.country || "Nicht angegeben", language: record.language || "Nicht angegeben", description: record.description,
@@ -546,7 +983,8 @@ async function handle(req, res) {
             size: record.size, mime: record.mime, technicallyEligible: record.technicallyEligible, rightsSignalEligible: record.rightsSignalEligible,
             publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, archivePublishedAt: record.archivePublishedAt, workDate: record.workDate,
             alreadyAdded: known.has(record.pageId) || Boolean(record.sha1 && known.has(`sha1:${record.sha1.toLowerCase()}`)), discoveryDisposition: "", durationState: classifyDiscoveryDuration(record.durationSeconds),
-            durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude"
+            shortDurationWindowEligible: Number.isFinite(Number(record.durationSeconds)) && Number(record.durationSeconds) >= 300 && Number(record.durationSeconds) < 1200,
+            durationFits: isWithinDiscoveryDurationWindow(record.durationSeconds, includeShort5To20) && record.contentSafety.state !== "exclude"
           };
           return { ...dto, quality: evaluateVideoQuality(dto) };
         }), hiddenCount: found.filter(record => known.has(record.pageId)).length });
@@ -558,9 +996,9 @@ async function handle(req, res) {
         const items = await loadCatalog();
         const known = new Set(items.map(item => item.blenderMovieId ? `blender:${item.blenderMovieId}` : "").filter(Boolean));
         const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
-        return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes: 1, resultCap: limit, sourceErrors: found.sourceErrors || [],
+        return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, durationWindow, requestedLimit: limit, passes: 1, resultCap: limit, sourceErrors: found.sourceErrors || [],
           results: records.map(record => {
-            const dto = { pageId: record.pageId, provider: source, blenderMovieId: record.blenderMovieId, peerTubeUuid: record.peerTubeUuid, peerTubeInstance: record.peerTubeInstance, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl, mime: record.mime, creator: record.creator, attribution: record.attribution, videoType: record.videoType, description: record.description, categories: record.categories, contentSafety: record.contentSafety, licenseName: record.licenseName, licenseId: record.licenseId, licenseUrl: record.licenseUrl, rightsEvidenceUrl: record.rightsEvidenceUrl, sourceLicenseLabel: record.sourceLicenseLabel, usageTerms: record.usageTerms, blockedReason: record.blockedReason, durationSeconds: record.durationSeconds, technicallyEligible: record.technicallyEligible, rightsSignalEligible: record.rightsSignalEligible, publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, durationState: classifyDiscoveryDuration(record.durationSeconds), durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude", alreadyAdded: known.has(record.pageId) };
+            const dto = { pageId: record.pageId, provider: source, blenderMovieId: record.blenderMovieId, peerTubeUuid: record.peerTubeUuid, peerTubeInstance: record.peerTubeInstance, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl, mime: record.mime, creator: record.creator, attribution: record.attribution, videoType: record.videoType, description: record.description, categories: record.categories, contentSafety: record.contentSafety, licenseName: record.licenseName, licenseId: record.licenseId, licenseUrl: record.licenseUrl, rightsEvidenceUrl: record.rightsEvidenceUrl, sourceLicenseLabel: record.sourceLicenseLabel, usageTerms: record.usageTerms, blockedReason: record.blockedReason, durationSeconds: record.durationSeconds, technicallyEligible: record.technicallyEligible, rightsSignalEligible: record.rightsSignalEligible, publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, durationState: classifyDiscoveryDuration(record.durationSeconds), shortDurationWindowEligible: Number.isFinite(Number(record.durationSeconds)) && Number(record.durationSeconds) >= 300 && Number(record.durationSeconds) < 1200, durationFits: isWithinDiscoveryDurationWindow(record.durationSeconds, includeShort5To20) && record.contentSafety.state !== "exclude", alreadyAdded: known.has(record.pageId) };
             return { ...dto, quality: evaluateVideoQuality(dto) };
           }) });
       }
@@ -571,27 +1009,30 @@ async function handle(req, res) {
         const items = await loadCatalog();
         const known = new Set(items.map(item => item.nasaId ? `nasa:${item.nasaId}` : "").filter(Boolean));
         const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
-        return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes: 1, resultCap: limit,
+        return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, durationWindow, requestedLimit: limit, passes: 1, resultCap: limit,
         results: records.map(record => {
             const dto = { pageId: record.pageId, provider: source, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl,
-              creator: record.creator, videoType: record.videoType, country: record.country, language: record.language, description: record.description,
+              thumbnailUrl: record.thumbnailUrl || "", width: record.width ?? null, height: record.height ?? null,
+              creator: record.creator, videoType: record.videoType, country: record.country, language: record.language || "Nicht angegeben", description: record.description,
               categories: record.categories, contentLabels: [], contentSafety: record.contentSafety, licenseName: record.licenseName, licenseUrl: record.licenseUrl,
               attribution: record.attribution, durationSeconds: record.durationSeconds, size: null, mime: record.mime, technicallyEligible: record.technicallyEligible, rightsSignalEligible: false,
               publishedAt: "", publishedDateKind: record.publishedDateKind, workDate: record.workDate, discoveryOnly: record.discoveryOnly,
-              mediaSourceState: record.mediaSourceState, discoveryDisposition: "", durationState: classifyDiscoveryDuration(record.durationSeconds), durationFits: durationFitsDiscovery(record.durationSeconds), alreadyAdded: known.has(record.pageId) };
+              mediaSourceState: record.mediaSourceState, discoveryDisposition: "", durationState: classifyDiscoveryDuration(record.durationSeconds),
+              shortDurationWindowEligible: Number.isFinite(Number(record.durationSeconds)) && Number(record.durationSeconds) >= 300 && Number(record.durationSeconds) < 1200,
+              durationFits: isWithinDiscoveryDurationWindow(record.durationSeconds, includeShort5To20) && record.contentSafety.state !== "exclude", alreadyAdded: known.has(record.pageId) };
             return { ...dto, quality: evaluateVideoQuality(dto) };
           }) ,
           hiddenCount: found.filter(record => known.has(record.pageId)).length,
-          note: "NASA-Funde ohne direkte offizielle MP4-Quelle bleiben informative Discovery-Einträge. MP4-Treffer können technisch geprüft werden, bleiben aber bis zum konkreten Rechtebeleg sowie Bild-/Ton- und Plattformprüfung gesperrt." });
+          note: "NASA-Treffer mit direkter HTTPS-MP4-Quelle können zur Sichtung, Inhaltsprüfung und manuellen Rechteprüfung übernommen werden; Treffer ohne MP4 bleiben informativ." });
       }
       if (source === "ccc-media") {
-        const found = await searchCccVideos(query, fetch, { limit, page, fillQualified: true, pages: 5 });
+        const found = await searchCccVideos(query, fetch, { limit, page, fillQualified: true, pages: 5, minDurationSeconds: durationWindow.minSeconds });
         for (const record of found) discoveryRecords.set(record.pageId, { ...record, discoveryQuery: query });
         while (discoveryRecords.size > 5_000) discoveryRecords.delete(discoveryRecords.keys().next().value);
         const items = await loadCatalog();
         const known = new Set(items.map(item => item.cccGuid ? `ccc:${item.cccGuid}` : "").filter(Boolean));
         const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
-        return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes: 1, resultCap: limit, funnel: found.funnel,
+        return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, durationWindow, requestedLimit: limit, passes: 1, resultCap: limit, funnel: found.funnel,
           results: records.map(record => {
             const dto = { pageId: record.pageId, provider: source, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl,
               creator: record.creator, videoType: record.videoType, country: record.country, language: record.language, description: record.description,
@@ -599,20 +1040,21 @@ async function handle(req, res) {
               attribution: record.attribution, durationSeconds: record.durationSeconds, size: record.size, mime: record.mime, technicallyEligible: true,
               rightsSignalEligible: false, publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, discoveryOnly: false,
               discoveryDisposition: "", durationState: classifyDiscoveryDuration(record.durationSeconds),
-              durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude", alreadyAdded: known.has(record.pageId) };
+              shortDurationWindowEligible: Number.isFinite(Number(record.durationSeconds)) && Number(record.durationSeconds) >= 300 && Number(record.durationSeconds) < 1200,
+              durationFits: isWithinDiscoveryDurationWindow(record.durationSeconds, includeShort5To20) && record.contentSafety.state !== "exclude", alreadyAdded: known.has(record.pageId) };
             return { ...dto, quality: evaluateVideoQuality(dto) };
           }),
           hiddenCount: found.filter(record => known.has(record.pageId)).length,
           note: "CCC-Treffer bleiben bis zur individuellen Rechte- und Inhaltsprüfung gesperrt. Die Lizenz steht nicht in der API; sie muss im konkreten Video oder beim Veranstalter belegt werden." });
       }
       if (source === "peertube") {
-        const found = await searchPeerTubeVideos(query, fetch, { limit, pages: 3 });
+        const found = await searchPeerTubeVideos(query, fetch, { limit, page, pages: 5, minDurationSeconds: durationWindow.minSeconds });
         for (const record of found) discoveryRecords.set(record.pageId, { ...record, discoveryQuery: query });
         while (discoveryRecords.size > 5_000) discoveryRecords.delete(discoveryRecords.keys().next().value);
         const items = await loadCatalog();
         const known = new Set(items.map(item => item.peerTubePageId || (item.peerTubeInstance && item.peerTubeUuid ? `pt:${new URL(item.peerTubeInstance).hostname}:${item.peerTubeUuid}` : "")).filter(Boolean));
         const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
-        return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes: 1, resultCap: limit,
+        return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, durationWindow, requestedLimit: limit, passes: 1, resultCap: limit,
           sourceErrors: found.sourceErrors || [], results: records.map(record => {
             const dto = { pageId: record.pageId, provider: source, peerTubeUuid: record.peerTubeUuid,
               peerTubeInstance: record.peerTubeInstance, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl, mime: record.mime,
@@ -621,17 +1063,75 @@ async function handle(req, res) {
               licenseName: record.licenseName, licenseId: record.licenseId, licenseUrl: "", blockedReason: record.blockedReason,
               durationSeconds: record.durationSeconds, technicallyEligible: record.technicallyEligible, rightsSignalEligible: record.rightsSignalEligible,
               publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, discoveryOnly: false, durationState: classifyDiscoveryDuration(record.durationSeconds),
-              durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude", alreadyAdded: known.has(record.pageId) };
+              shortDurationWindowEligible: Number.isFinite(Number(record.durationSeconds)) && Number(record.durationSeconds) >= 300 && Number(record.durationSeconds) < 1200,
+              durationFits: isWithinDiscoveryDurationWindow(record.durationSeconds, includeShort5To20) && record.contentSafety.state !== "exclude", alreadyAdded: known.has(record.pageId) };
             return { ...dto, quality: evaluateVideoQuality(dto) };
           }) });
       }
-      const found = await searchCommons(query, fetch, { limit, passes, page, fillQualified: true, ccRestreamOnly: source === "commons-cc" });
-      for (const record of found.filter(record => record.pageId)) discoveryRecords.set(String(record.pageId), { ...record, provider: source, discoveryQuery: query });
-      while (discoveryRecords.size > 5_000) discoveryRecords.delete(discoveryRecords.keys().next().value);
+      if (source === "europeana") {
+        const found = await searchEuropeanaVideos(query, fetch, { limit, page, minDurationSeconds: durationWindow.minSeconds });
+        for (const record of found) discoveryRecords.set(record.pageId, { ...record, discoveryQuery: query });
+        while (discoveryRecords.size > 5_000) discoveryRecords.delete(discoveryRecords.keys().next().value);
+        const items = await loadCatalog();
+        const known = new Set(items.map(item => item.europeanaId ? `eu:${String(item.europeanaId).replace(/^\/+/, "")}` : "").filter(Boolean));
+        const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories || []) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
+        return sendJson(res, 200, {
+          found: records.length, query, source, videoTypeFilter: requestedVideoType, durationWindow, requestedLimit: limit, passes: 1, resultCap: limit,
+          results: records.map(record => {
+            const dto = {
+              pageId: record.pageId, provider: "europeana", europeanaId: record.europeanaId, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl,
+              creator: record.creator, attribution: record.attribution, videoType: record.videoType, country: record.country || "Nicht angegeben",
+              language: record.language || "Nicht angegeben", description: record.description, categories: record.categories || [], contentLabels: [],
+              contentSafety: record.contentSafety, licenseName: record.licenseName, licenseId: record.licenseId, licenseUrl: record.licenseUrl,
+              durationSeconds: record.durationSeconds, mime: record.mime, technicallyEligible: record.technicallyEligible,
+              rightsSignalEligible: record.rightsSignalEligible, noDerivatives: record.noDerivatives,
+              publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, discoveryOnly: false,
+              durationState: classifyDiscoveryDuration(record.durationSeconds),
+              shortDurationWindowEligible: Number.isFinite(Number(record.durationSeconds)) && Number(record.durationSeconds) >= 300 && Number(record.durationSeconds) < 1200,
+              durationFits: (record.durationSeconds == null || isWithinDiscoveryDurationWindow(record.durationSeconds, includeShort5To20)) && record.contentSafety.state !== "exclude",
+              alreadyAdded: known.has(record.pageId)
+            };
+            return { ...dto, quality: evaluateVideoQuality(dto) };
+          })
+        });
+      }
+      if (source === "loc") {
+        const found = await searchLocVideos(query, fetch, { limit, page, minDurationSeconds: durationWindow.minSeconds });
+        for (const record of found) discoveryRecords.set(record.pageId, { ...record, discoveryQuery: query });
+        while (discoveryRecords.size > 5_000) discoveryRecords.delete(discoveryRecords.keys().next().value);
+        const items = await loadCatalog();
+        const known = new Set(items.map(item => item.locId ? `loc:${item.locId}` : "").filter(Boolean));
+        const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories || []) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
+        return sendJson(res, 200, {
+          found: records.length, query, source, videoTypeFilter: requestedVideoType, durationWindow, requestedLimit: limit, passes: 1, resultCap: limit,
+          results: records.map(record => {
+            const dto = {
+              pageId: record.pageId, provider: "loc", locId: record.locId, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl,
+              creator: record.creator, attribution: record.attribution, videoType: record.videoType, country: record.country || "USA",
+              language: record.language || "Nicht angegeben", description: record.description, categories: record.categories || [], contentLabels: [],
+              contentSafety: record.contentSafety, licenseName: record.licenseName, licenseId: record.licenseId, licenseUrl: record.licenseUrl,
+              durationSeconds: record.durationSeconds, mime: record.mime, technicallyEligible: record.technicallyEligible,
+              rightsSignalEligible: record.rightsSignalEligible, noDerivatives: record.noDerivatives,
+              publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, discoveryOnly: false,
+              durationState: classifyDiscoveryDuration(record.durationSeconds),
+              shortDurationWindowEligible: Number.isFinite(Number(record.durationSeconds)) && Number(record.durationSeconds) >= 300 && Number(record.durationSeconds) < 1200,
+              durationFits: (record.durationSeconds == null || isWithinDiscoveryDurationWindow(record.durationSeconds, includeShort5To20)) && record.contentSafety.state !== "exclude",
+              alreadyAdded: known.has(record.pageId)
+            };
+            return { ...dto, quality: evaluateVideoQuality(dto) };
+          })
+        });
+      }
+      const categoryCrawl = boundedText(body?.categoryCrawl, 180);
       const items = await loadCatalog();
       const known = new Map(items.filter(item => item.commonsPageId).map(item => [String(item.commonsPageId), item]));
+      const found = categoryCrawl
+        ? await crawlCommonsCategory(categoryCrawl, fetch, { limit, maxDepth: Math.min(2, Number(body?.maxDepth ?? 2)), ccRestreamOnly: source === "commons-cc", minDurationSeconds: durationWindow.minSeconds, knownPages: new Set(known.keys()) })
+        : await searchCommons(query, fetch, { limit, passes, page, fillQualified: true, ccRestreamOnly: source === "commons-cc", minDurationSeconds: durationWindow.minSeconds });
+      for (const record of found.filter(record => record.pageId)) discoveryRecords.set(String(record.pageId), { ...record, provider: source, discoveryQuery: query });
+      while (discoveryRecords.size > 5_000) discoveryRecords.delete(discoveryRecords.keys().next().value);
       const records = found.map(record => ({ ...record, videoType: classifyVideoType(record.categories) })).filter(record => requestedVideoType === "all" || record.videoType === requestedVideoType);
-      return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, requestedLimit: limit, passes, resultCap: limit * passes, funnel: found.funnel, results: records.map(record => {
+      return sendJson(res, 200, { found: records.length, query, source, videoTypeFilter: requestedVideoType, durationWindow, requestedLimit: limit, passes, resultCap: limit * passes, funnel: found.funnel, results: records.map(record => {
         const dto = {
           pageId: record.pageId, provider: source, title: record.title, pageUrl: record.pageUrl, directMediaUrl: record.fileUrl, sha1: record.sha1, videoType: record.videoType,
           creator: record.creator, country: record.country || "Nicht angegeben",
@@ -645,7 +1145,8 @@ async function handle(req, res) {
           alreadyAdded: known.has(String(record.pageId)),
           discoveryDisposition: known.get(String(record.pageId))?.discoveryDisposition || (known.get(String(record.pageId))?.status === "approved" ? "used" : known.has(String(record.pageId)) ? "taken" : ""),
           durationState: classifyDiscoveryDuration(record.durationSeconds),
-          durationFits: durationFitsDiscovery(record.durationSeconds) && record.contentSafety.state !== "exclude"
+          shortDurationWindowEligible: Number.isFinite(Number(record.durationSeconds)) && Number(record.durationSeconds) >= 300 && Number(record.durationSeconds) < 1200,
+          durationFits: isWithinDiscoveryDurationWindow(record.durationSeconds, includeShort5To20) && record.contentSafety.state !== "exclude"
         };
         return { ...dto, quality: evaluateVideoQuality(dto) };
       }), hiddenCount: found.filter(record => known.has(String(record.pageId))).length });
@@ -667,143 +1168,17 @@ async function handle(req, res) {
     discoveryRunning = true;
     try {
       const items = await loadCatalog();
-      const archivePrefix = entry => entry.provider === "prelinger" ? "prelinger" : entry.provider === "opensource-movies" ? "osm" : entry.provider === "fedflix" ? "fedflix" : "ia";
-      const known = new Set(items.flatMap(item => [item.archiveIdentifier ? `${archivePrefix(item)}:${item.archiveIdentifier}` : String(item.commonsPageId || ""), item.cccGuid ? `ccc:${item.cccGuid}` : "", item.nasaId ? `nasa:${item.nasaId}` : "", item.peerTubePageId || (item.peerTubeInstance && item.peerTubeUuid ? `pt:${new URL(item.peerTubeInstance).hostname}:${item.peerTubeUuid}` : ""), item.sourceSha1 ? `sha1:${String(item.sourceSha1).toLowerCase()}` : ""].filter(Boolean)));
+      const known = buildKnownCatalogSet(items);
       const results = [];
       for (const pageId of ids) {
         if (results.length) await new Promise(resolve => setTimeout(resolve, 250));
         const record = discoveryRecords.get(pageId);
-        if (isNonCommercialLicense(record)) { results.push({ pageId, title: record.title, outcome: "non-commercial-excluded", blockedReason: "Nichtkommerzielle Lizenzen (NC) sind von diesem Night-TV-Workflow ausgeschlossen." }); continue; }
-        if (record.provider === "nasa" && !isSafeNasaMediaUrl(record.directMediaUrl)) { results.push({ pageId, title: record.title, outcome: "discovery-only", blockedReason: "Keine direkte Videovorschau verfügbar." }); continue; }
-        if (record.contentSafety.state === "exclude") { results.push({ pageId, title: record.title, outcome: "excluded", blockedReason: record.contentSafety.reasons.join(" · ") }); continue; }
-        if (known.has(pageId) || (record.sha1 && known.has(`sha1:${String(record.sha1).toLowerCase()}`))) { results.push({ pageId, outcome: "duplicate" }); continue; }
-        if (record.provider !== "nasa" && !canStageDiscoveryDuration(record.durationSeconds, shortExceptions.has(pageId))) {
-          results.push({ pageId, title: record.title, outcome: "duration-blocked", blockedReason: record.durationSeconds == null
-            ? "Laufzeit unbekannt; nicht übernommen."
-            : record.durationSeconds > 9_000 ? "Länger als 150 Minuten; nicht übernommen."
-              : "Kürzer als 20 Minuten; nur mit ausdrücklicher Kurzvideo-Ausnahme übernehmbar." });
-          continue;
-        }
-        const id = randomUUID();
-        if (record.provider === "nasa") {
-          const item = { id, provider: "nasa", nasaId: record.nasaId, title: record.title, genre: boundedText(record.discoveryQuery || body?.query, 80) || "International",
-            source: "NASA Image and Video Library · individuelle Rechteprüfung erforderlich", workflowArea: "review",
-            searchSessionId: boundedText(body?.searchSessionId, 80), status: "candidate", redistribution: false, file: "",
-            originalPageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl, mime: "video/mp4", creator: record.creator,
-          attribution: record.attribution, licenseName: "NASA-Herkunft ist keine Rechtefreigabe; Rechte pro Asset prüfen", licenseUrl: "",
-            description: record.description, categories: record.categories, contentLabels: [], contentSafety: record.contentSafety,
-            durationSeconds: record.durationSeconds, publishedAt: "", publishedDateKind: record.publishedDateKind, workDate: record.workDate,
-            durationState: "unverified", directStreamState: "metadata-ready", rightsEvidenceUrl: "", rightsHolder: "", rightsNote: "",
-            blockedReason: "Vor der Nutzerbestätigung Drittmaterial, Musik, Marken-, Persönlichkeits- und konkrete Twitch-/Kick-Rechte für dieses Asset prüfen. Ein Rechtebeleg-Link ist optional.",
-            rightsEvidence: "", rightsReview: null, addedAt: new Date().toISOString() };
-          items.push(item); rememberKnownDiscoveryPage(known, pageId, "");
-          results.push({ pageId, id, title: item.title, outcome: "metadata-ready", blockedReason: item.blockedReason });
-          continue;
-        }
-        if (record.provider === "ccc-media") {
-          const item = { id, provider: "ccc-media", cccGuid: record.cccGuid, title: record.title,
-            genre: boundedText(record.discoveryQuery || body?.query, 80) || "International", source: "CCC media.ccc.de · Lizenz individuell prüfen",
-            workflowArea: "review", searchSessionId: boundedText(body?.searchSessionId, 80), status: "candidate", redistribution: false, file: "",
-            originalPageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl, mime: record.mime, creator: record.creator,
-            attribution: record.attribution, licenseName: record.licenseName, licenseId: "", licenseUrl: "", description: record.description,
-            categories: record.categories, contentLabels: [], contentSafety: record.contentSafety, country: record.country,
-            descriptionLanguage: record.language, durationSeconds: record.durationSeconds, publishedAt: record.publishedAt,
-            publishedDateKind: record.publishedDateKind, videoType: record.videoType || classifyVideoType(record.categories),
-            videoTypeEvidence: "CCC-API-Metadaten", durationState: "verified-by-source-metadata", directStreamState: "metadata-ready",
-            blockedReason: "Vor der Nutzerbestätigung Bild-, Musik- und Drittrechte für dieses Video sowie Twitch-/Kick-Nutzung prüfen. Ein Lizenz-Link ist optional.",
-            rightsEvidence: "", rightsEvidenceUrl: "", rightsHolder: "", rightsNote: "", originalPageUrl: record.pageUrl,
-            rightsReview: null, addedAt: new Date().toISOString() };
-          items.push(item); rememberKnownDiscoveryPage(known, pageId, "");
-          results.push({ pageId, id, title: item.title, outcome: "metadata-ready", blockedReason: item.blockedReason });
-          continue;
-        }
-        if (["internet-archive", "prelinger", "opensource-movies", "fedflix"].includes(record.provider)) {
-          const sourceText = record.provider === "prelinger"
-            ? "Prelinger Archives · Internet Archive · noch ungeprüft"
-            : record.provider === "opensource-movies"
-              ? "Open Source Movies · Internet Archive · noch ungeprüft"
-              : record.provider === "fedflix"
-                ? "FedFlix / NARA · Internet Archive · noch ungeprüft"
-                : "Internet Archive · noch ungeprüft";
-          const item = {
-            id, provider: record.provider, archiveIdentifier: record.archiveIdentifier, sourceCollection: record.sourceCollection || "", title: record.title,
-            workflowArea: "review", searchSessionId: boundedText(body?.searchSessionId, 80),
-            genre: boundedText(record.discoveryQuery || body?.query, 80) || "International", source: sourceText,
-            status: "candidate", redistribution: false, file: "", originalPageUrl: record.pageUrl, archivePageUrl: record.pageUrl,
-            directMediaUrl: record.fileUrl, directSources: record.directSources,
-            selectedDirectSourceUrl: chooseDirectSource({ ...record, archiveIdentifier: record.archiveIdentifier })?.url || "",
-            captions: record.captions || record.germanCaptions || [], germanCaptions: record.germanCaptions || [],
-            videoType: record.videoType || classifyVideoType(record.categories),
-            videoTypeEvidence: record.videoType && record.videoType !== "unknown" ? "explizite Quellenkategorie" : "unbekannt",
-            mime: record.mime, creator: record.creator, attribution: record.attribution, licenseName: record.licenseName,
-            licenseId: record.licenseId, licenseUrl: record.licenseUrl, rightsSignalEligible: record.rightsSignalEligible === true, noDerivatives: record.noDerivatives === true, usageTerms: record.usageTerms, description: record.description,
-            originalSize: record.size, sourceSha1: record.sha1, categories: record.categories, contentLabels: [], contentSafety: record.contentSafety,
-            country: record.country, descriptionLanguage: record.language, durationSeconds: record.durationSeconds,
-            publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind, archivePublishedAt: record.archivePublishedAt, workDate: record.workDate,
-            shortDurationException: record.durationSeconds < 1_200 && shortExceptions.has(pageId),
-            shortDurationExceptionReviewedAt: record.durationSeconds < 1_200 && shortExceptions.has(pageId) ? new Date().toISOString() : "",
-            durationState: "verified-by-file-metadata", directStreamState: "metadata-ready",
-            blockedReason: record.noDerivatives ? "CC BY-ND: nur unverändert und mit Attribution/Lizenzlink weitergeben; Lizenzbedingungen vor Freigabe bestätigen. Weitere Inhalts-, Musik-, Drittrechte- und Twitch-/Kick-Prüfung fehlt." : record.rightsSignalEligible ? "Direktstream bereit zur Prüfung. Inhalts- und Twitch-/Kick-Rechtefreigabe fehlen." : "Keine verlässliche maschinenlesbare Freigabe; Kandidat bleibt gesperrt.",
-            licenseEvidenceUrl: record.licenseUrl || "", rightsSignalEligible: record.rightsSignalEligible === true, rightsEvidence: record.licenseUrl || record.pageUrl, rightsReview: null, addedAt: new Date().toISOString()
-          };
-          items.push(item); rememberKnownDiscoveryPage(known, pageId, record.sha1);
-          results.push({ pageId, id, title: item.title, outcome: "metadata-ready", blockedReason: item.blockedReason });
-          continue;
-        }
-        if (["peertube", "blender-open-movies"].includes(record.provider)) {
-          const item = { id, provider: record.provider, blenderMovieId: record.blenderMovieId || "", peerTubeUuid: record.peerTubeUuid, peerTubeInstance: record.peerTubeInstance,
-            peerTubePageId: record.pageId, title: record.title, genre: boundedText(record.discoveryQuery || body?.query, 80) || "International",
-            source: record.provider === "blender-open-movies" ? "Blender Open Movies · offizieller PeerTube-Kanal · noch ungeprüft" : `PeerTube · ${new URL(record.peerTubeInstance).hostname} · noch ungeprüft`, workflowArea: "review",
-            searchSessionId: boundedText(body?.searchSessionId, 80), status: "candidate", redistribution: false, file: "",
-            originalPageUrl: record.originalPageUrl || record.pageUrl, archivePageUrl: record.pageUrl, directMediaUrl: record.directMediaUrl, mime: record.mime, creator: record.creator,
-            attribution: record.attribution, licenseName: record.licenseName, licenseId: record.licenseId, licenseUrl: record.licenseUrl || "", rightsSignalEligible: record.rightsSignalEligible === true, licenseEvidenceUrl: record.rightsEvidenceUrl || record.licenseUrl || "", sourceLicenseLabel: record.sourceLicenseLabel || "", usageTerms: record.usageTerms || "", noDerivatives: record.noDerivatives === true,
-            description: record.description, categories: record.categories, contentLabels: record.contentLabels, contentSafety: record.contentSafety,
-            country: record.country, descriptionLanguage: record.language, durationSeconds: record.durationSeconds, publishedAt: record.publishedAt,
-            publishedDateKind: record.publishedDateKind, videoType: record.videoType || classifyVideoType(record.categories),
-            videoTypeEvidence: "PeerTube-API-Metadaten", durationState: "verified-by-source-metadata", directStreamState: "metadata-ready",
-            blockedReason: record.blockedReason, rightsEvidence: record.rightsEvidenceUrl || record.pageUrl, rightsReview: null, addedAt: new Date().toISOString() };
-          items.push(item); rememberKnownDiscoveryPage(known, pageId, "");
-          results.push({ pageId, id, title: item.title, outcome: "metadata-ready", blockedReason: item.blockedReason });
-          continue;
-        }
-        const item = {
-          id, title: record.title, genre: boundedText(record.discoveryQuery || body?.query, 80) || "International", source: "Wikimedia Commons · noch ungeprüft",
-          workflowArea: "review", searchSessionId: boundedText(body?.searchSessionId, 80),
-          status: "candidate", redistribution: false, file: "", commonsPageId: record.pageId,
-          commonsPageUrl: record.pageUrl, directMediaUrl: record.fileUrl, mime: record.mime,
-          creator: record.creator, credit: record.credit, attribution: record.attribution,
-          licenseName: record.licenseName, licenseId: record.licenseId, licenseUrl: record.licenseUrl, rightsSignalEligible: record.rightsSignalEligible === true, noDerivatives: record.noDerivatives === true,
-          usageTerms: record.usageTerms, description: record.description, originalSize: record.size,
-          categories: record.categories, contentLabels: record.contentLabels, contentSafety: record.contentSafety,
-          videoType: record.videoType || classifyVideoType(record.categories),
-          videoTypeEvidence: record.videoType && record.videoType !== "unknown" ? "explizite Quellenkategorie" : "unbekannt",
-          country: record.country, descriptionLanguage: record.descriptionLanguage,
-          publishedAt: record.publishedAt, publishedDateKind: record.publishedDateKind,
-          sourceTimestamp: record.timestamp, sourceSha1: record.sha1,
-          shortDurationException: record.durationSeconds < 1_200 && shortExceptions.has(pageId),
-          shortDurationExceptionReviewedAt: record.durationSeconds < 1_200 && shortExceptions.has(pageId) ? new Date().toISOString() : "",
-          technicalMetadata: null, directStreamState: "not-checked", blockedReason: record.noDerivatives ? "CC BY-ND: nur unverändert und mit Attribution/Lizenzlink weitergeben; Lizenzbedingungen vor Freigabe bestätigen." : "Noch nicht einzeln geprüft.",
-          rightsEvidence: record.licenseUrl || record.pageUrl, rightsReview: null, addedAt: new Date().toISOString()
-        };
-        if (!record.technicallyEligible) item.blockedReason = "Kein unterstütztes, direkt abspielbares Videoformat oder kein direkter Dateilink.";
-        else if (!record.rightsSignalEligible) item.blockedReason = "Kein unterstützter maschinenlesbarer Lizenzhinweis; bleibt gesperrt.";
-        else {
-          try {
-            const sources = await fetchCommonsSources(record, fetch);
-            if (!sources.length) throw new Error("Commons hat keine unterstützte HTTPS-Videoquelle geliefert.");
-            item.directSources = sources;
-            item.selectedDirectSourceUrl = chooseDirectSource({ ...item, directSources: sources })?.url || "";
-            item.width = record.width; item.height = record.height; item.durationSeconds = record.durationSeconds;
-            item.directStreamState = "metadata-ready";
-            item.blockedReason = record.noDerivatives
-              ? "CC BY-ND: nur unverändert und mit Attribution/Lizenzlink weitergeben; Lizenzbedingungen vor Freigabe bestätigen. Inhalts-, Musik-, Drittrechte- und Twitch-/Kick-Prüfung fehlen."
-              : "Direktstream bereit zur Prüfung. Es wurde keine Videodatei heruntergeladen; Inhalts- und Rechtefreigabe fehlen.";
-          } catch (error) {
-            item.directStreamState = "blocked"; item.blockedReason = boundedText(error.message, 240) || "Commons-Varianten konnten nicht geladen werden.";
-          }
-        }
-        items.push(item); rememberKnownDiscoveryPage(known, pageId, record.sha1);
-        results.push({ pageId, id, title: item.title, outcome: item.directStreamState, blockedReason: item.blockedReason });
+        const outcome = await stageDiscoveryRecord(record, items, known, {
+          shortAcceptedOverride: shortExceptions.has(pageId),
+          queryFallback: body?.query || "",
+          searchSessionId: boundedText(body?.searchSessionId, 80)
+        });
+        results.push(outcome);
       }
       await saveCatalog(items);
       for (const staged of results.filter(entry => entry.id)) {
@@ -825,8 +1200,10 @@ async function handle(req, res) {
       ? items.find(entry => entry.provider === dismissedRecord.provider && entry.archiveIdentifier === dismissedRecord.archiveIdentifier)
       : dismissedRecord.provider === "nasa" ? items.find(entry => entry.nasaId === dismissedRecord.nasaId)
         : dismissedRecord.provider === "ccc-media" ? items.find(entry => entry.cccGuid === dismissedRecord.cccGuid)
-          : ["peertube", "blender-open-movies"].includes(dismissedRecord.provider) ? items.find(entry => entry.peerTubePageId === dismissedRecord.pageId)
-          : items.find(entry => String(entry.commonsPageId || "") === pageId);
+          : dismissedRecord.provider === "europeana" ? items.find(entry => entry.europeanaId === dismissedRecord.europeanaId)
+            : dismissedRecord.provider === "loc" ? items.find(entry => entry.locId === dismissedRecord.locId)
+              : ["peertube", "blender-open-movies"].includes(dismissedRecord.provider) ? items.find(entry => entry.peerTubePageId === dismissedRecord.pageId)
+                : items.find(entry => String(entry.commonsPageId || "") === pageId);
     if (!item) {
       item = archiveFamily.includes(dismissedRecord.provider) ? {
         id: randomUUID(), provider: record.provider, archiveIdentifier: record.archiveIdentifier, sourceCollection: record.sourceCollection || "", originalPageUrl: record.pageUrl, archivePageUrl: record.pageUrl,
@@ -841,6 +1218,16 @@ async function handle(req, res) {
       } : dismissedRecord.provider === "ccc-media" ? {
         id: randomUUID(), provider: "ccc-media", cccGuid: record.cccGuid, title: record.title, genre: boundedText(record.discoveryQuery, 80) || "International",
         source: "CCC media.ccc.de · Nutzerentscheidung", status: "blocked", redistribution: false, file: "", workflowArea: "archive",
+        archivedAt: new Date().toISOString(), archiveReason: "rejected", discoveryDisposition: "rejected", rejectedAt: new Date().toISOString(),
+        blockedReason: "Vom Nutzer aus der Discovery verworfen.", rightsReview: null, addedAt: new Date().toISOString()
+      } : dismissedRecord.provider === "europeana" ? {
+        id: randomUUID(), provider: "europeana", europeanaId: record.europeanaId, title: record.title, genre: boundedText(record.discoveryQuery, 80) || "International",
+        source: "Europeana · Nutzerentscheidung", status: "blocked", redistribution: false, file: "", workflowArea: "archive",
+        archivedAt: new Date().toISOString(), archiveReason: "rejected", discoveryDisposition: "rejected", rejectedAt: new Date().toISOString(),
+        blockedReason: "Vom Nutzer aus der Discovery verworfen.", rightsReview: null, addedAt: new Date().toISOString()
+      } : dismissedRecord.provider === "loc" ? {
+        id: randomUUID(), provider: "loc", locId: record.locId, title: record.title, genre: boundedText(record.discoveryQuery, 80) || "International",
+        source: "Library of Congress · Nutzerentscheidung", status: "blocked", redistribution: false, file: "", workflowArea: "archive",
         archivedAt: new Date().toISOString(), archiveReason: "rejected", discoveryDisposition: "rejected", rejectedAt: new Date().toISOString(),
         blockedReason: "Vom Nutzer aus der Discovery verworfen.", rightsReview: null, addedAt: new Date().toISOString()
       } : ["peertube", "blender-open-movies"].includes(dismissedRecord.provider) ? {
@@ -876,20 +1263,20 @@ async function handle(req, res) {
     const item = items.find(entry => entry.id === playedMatch[1]);
     if (!item) return sendJson(res, 404, { error: "Medieneintrag nicht gefunden." });
     if (item.workflowArea !== "send-list" || !canPlay(item)) return sendJson(res, 409, { error: "Nur ein aktuell freigegebenes Sendelistenmedium kann als gesendet markiert werden." });
-    if (item.commonsPageId || item.archiveIdentifier || item.cccGuid || item.peerTubeUuid || item.blenderMovieId) item.discoveryDisposition = "used";
+    if (item.commonsPageId || item.archiveIdentifier || item.cccGuid || item.peerTubeUuid || item.blenderMovieId || item.nasaId || item.europeanaId || item.locId) item.discoveryDisposition = "used";
     item.lastPlayedAt = new Date().toISOString();
     item.playCount = Math.min(1_000_000, (Number(item.playCount) || 0) + 1);
     item.workflowArea = "library";
     await saveCatalog(items);
     await appendHistory({ ...item, kind: "played", pageUrl: item.originalPageUrl || item.commonsPageUrl || item.archivePageUrl });
-    return sendJson(res, 200, { ok: true, discoveryDisposition: item.commonsPageId || item.archiveIdentifier || item.cccGuid || item.peerTubeUuid || item.blenderMovieId ? "used" : "" });
+    return sendJson(res, 200, { ok: true, discoveryDisposition: item.commonsPageId || item.archiveIdentifier || item.cccGuid || item.peerTubeUuid || item.blenderMovieId || item.nasaId || item.europeanaId || item.locId ? "used" : "" });
   }
   if (playbackErrorMatch && req.method === "POST") {
     const body = await readJsonBody(req, 8 * 1024).catch(() => ({}));
     const items = await loadCatalog();
     const item = items.find(entry => entry.id === playbackErrorMatch[1]);
     if (!item) return sendJson(res, 404, { error: "Medieneintrag nicht gefunden." });
-    if ((item.commonsPageId || item.archiveIdentifier || item.cccGuid || item.peerTubeUuid || item.blenderMovieId) && body?.kind === "network") {
+    if ((item.commonsPageId || item.archiveIdentifier || item.cccGuid || item.peerTubeUuid || item.blenderMovieId || item.nasaId || item.europeanaId || item.locId) && body?.kind === "network") {
       item.lastStreamErrorAt = new Date().toISOString();
       item.lastStreamError = boundedText(body?.detail, 240) || "Vorübergehende Netzwerkunterbrechung.";
       await saveCatalog(items);
@@ -1001,7 +1388,7 @@ async function handle(req, res) {
       item.redistribution = false;
       item.workflowArea = "review";
       item.approvalRevokedAt = new Date().toISOString();
-    if (item.commonsPageId || item.archiveIdentifier || item.cccGuid || item.peerTubeUuid || item.blenderMovieId) item.discoveryDisposition = item.discoveryDisposition === "used" ? "used" : "";
+    if (item.commonsPageId || item.archiveIdentifier || item.cccGuid || item.peerTubeUuid || item.blenderMovieId || item.nasaId || item.europeanaId || item.locId) item.discoveryDisposition = item.discoveryDisposition === "used" ? "used" : "";
     } else if (action === "library") {
       if (!canPlay(item)) return sendJson(res, 400, { error: "Nur ein vollständig freigegebenes Video kann aus der Sendeliste entfernt werden." });
       if (item.workflowArea === "send-list" && playbackState.status === "playing") return sendJson(res, 409, { error: "Stoppe die Wiedergabe, bevor du das laufende Video aus der Sendeliste entfernst." });
@@ -1034,7 +1421,7 @@ async function handle(req, res) {
     const item = items.find(entry => entry.id === contentReviewMatch[1]);
     if (!item) return sendJson(res, 404, { error: "Medieneintrag nicht gefunden." });
     if (item.discoveryDisposition === "rejected") return sendJson(res, 409, { error: "Dieser Fund wurde bereits ausgeschlossen und bleibt für künftige Suchen ausgeblendet." });
-      const hasReviewStream = Boolean(item.file || (item.commonsPageId && isSafeCommonsMediaUrl(item.directMediaUrl)) || (item.archiveIdentifier && isSafeInternetArchiveMediaUrl(item.directMediaUrl)) || (item.cccGuid && isSafeCccMediaUrl(item.directMediaUrl)) || (item.peerTubeUuid && (item.provider === "blender-open-movies" ? isSafeBlenderMediaUrl(item.directMediaUrl, item.peerTubeUuid) : isSafePeerTubeMediaUrl(item.directMediaUrl, item.peerTubeInstance))) || (item.nasaId && isSafeNasaMediaUrl(item.directMediaUrl)));
+    const hasReviewStream = Boolean(item.file || (item.commonsPageId && isSafeCommonsMediaUrl(item.directMediaUrl)) || (item.archiveIdentifier && isSafeInternetArchiveMediaUrl(item.directMediaUrl)) || (item.cccGuid && isSafeCccMediaUrl(item.directMediaUrl)) || (item.europeanaId && isSafeEuropeanaMediaUrl(item.directMediaUrl)) || (item.locId && isSafeLocMediaUrl(item.directMediaUrl)) || (item.peerTubeUuid && (item.provider === "blender-open-movies" ? isSafeBlenderMediaUrl(item.directMediaUrl, item.peerTubeUuid) : isSafePeerTubeMediaUrl(item.directMediaUrl, item.peerTubeInstance))) || (item.nasaId && isSafeNasaMediaUrl(item.directMediaUrl)));
     if (!hasReviewStream || !["safe", "exclude"].includes(body?.outcome)) return sendJson(res, 400, { error: "Für die Inhaltsprüfung wird eine prüfbare Videoquelle und die Entscheidung unbedenklich oder ausschließen benötigt." });
     if (item.contentReview?.outcome === "excluded" && body.outcome === "safe") return sendJson(res, 400, { error: "Ein manuell ausgeschlossener Clip kann nicht erneut freigegeben werden." });
     if (body.outcome === "safe" && body.confirmFullContentReviewed !== true) return sendJson(res, 400, { error: "Bitte bestätige, dass du die vollständige Bild- und Tonspur gesichtet hast." });
@@ -1052,7 +1439,7 @@ async function handle(req, res) {
   if (reviewMatch && req.method === "POST") {
     const body = await readJsonBody(req, 32 * 1024);
     const items = await loadCatalog();
-    const item = items.find(entry => entry.id === reviewMatch[1] && (entry.youtubeId || entry.commonsPageId || entry.archiveIdentifier || entry.cccGuid || entry.peerTubeUuid || entry.nasaId || entry.file));
+    const item = items.find(entry => entry.id === reviewMatch[1] && (entry.youtubeId || entry.commonsPageId || entry.archiveIdentifier || entry.cccGuid || entry.peerTubeUuid || entry.nasaId || entry.europeanaId || entry.locId || entry.file));
     if (!item) return sendJson(res, 404, { error: "Kandidat nicht gefunden." });
     if (item.discoveryDisposition === "rejected") return sendJson(res, 409, { error: "Dieser verworfene Fund bleibt zur Deduplizierung gespeichert und kann nicht geprüft werden." });
     if (!["candidate", "blocked"].includes(item.status)) return sendJson(res, 409, { error: "Dieser Kandidat wurde bereits geprüft." });
@@ -1070,12 +1457,12 @@ async function handle(req, res) {
       if (invalidEvidence) return sendJson(res, 400, { error: "Der optionale Beleglink muss ein konkreter Rechte- oder Lizenznachweis sein. Die Originalquelle allein ist kein Beleg; lasse das Feld leer, wenn du keinen Link hast." });
       return sendJson(res, 400, { error: missingNoDerivativesTerms ? "CC BY-ND verlangt die ausdrückliche Bestätigung: unverändert weitergeben, Attribution und Lizenzlink erhalten, keine bearbeitete Fassung verbreiten." : "Bitte bestätige die Rechte für genau dieses Video, einschließlich Musik/Fremdmaterial sowie Twitch und Kick. Ein Beleglink ist optional." });
     }
-    if (evidence && (item.commonsPageId || item.archiveIdentifier || item.cccGuid || item.peerTubeUuid || item.blenderMovieId || item.nasaId)) {
+    if (evidence && (item.commonsPageId || item.archiveIdentifier || item.cccGuid || item.peerTubeUuid || item.blenderMovieId || item.nasaId || item.europeanaId || item.locId)) {
       try { if (new URL(evidence).protocol !== "https:") throw new Error(); }
       catch { return sendJson(res, 400, { error: "Ein eingetragener Beleglink muss eine HTTPS-Adresse sein. Du kannst das Feld alternativ leer lassen." }); }
     }
     if (item.contentSafety?.state === "exclude") return sendJson(res, 400, { error: "Dieser Kandidat ist durch den lokalen Metadatenfilter ausgeschlossen und kann nicht freigegeben werden." });
-    if (!(item.file || (item.commonsPageId && isSafeCommonsMediaUrl(item.directMediaUrl)) || (item.archiveIdentifier && isSafeInternetArchiveMediaUrl(item.directMediaUrl)) || (item.cccGuid && isSafeCccMediaUrl(item.directMediaUrl)) || (item.peerTubeUuid && (item.provider === "blender-open-movies" ? isSafeBlenderMediaUrl(item.directMediaUrl, item.peerTubeUuid) : isSafePeerTubeMediaUrl(item.directMediaUrl, item.peerTubeInstance))) || (item.nasaId && isSafeNasaMediaUrl(item.directMediaUrl))) || item.contentReview?.outcome !== "safe" || !item.contentReview?.fullVideoAndAudioReviewed) return sendJson(res, 400, { error: "Die getrennte Inhaltsprüfung muss vor der Rechtefreigabe gespeichert sein." });
+    if (!(item.file || (item.commonsPageId && isSafeCommonsMediaUrl(item.directMediaUrl)) || (item.archiveIdentifier && isSafeInternetArchiveMediaUrl(item.directMediaUrl)) || (item.cccGuid && isSafeCccMediaUrl(item.directMediaUrl)) || (item.europeanaId && isSafeEuropeanaMediaUrl(item.directMediaUrl)) || (item.locId && isSafeLocMediaUrl(item.directMediaUrl)) || (item.peerTubeUuid && (item.provider === "blender-open-movies" ? isSafeBlenderMediaUrl(item.directMediaUrl, item.peerTubeUuid) : isSafePeerTubeMediaUrl(item.directMediaUrl, item.peerTubeInstance))) || (item.nasaId && isSafeNasaMediaUrl(item.directMediaUrl))) || item.contentReview?.outcome !== "safe" || !item.contentReview?.fullVideoAndAudioReviewed) return sendJson(res, 400, { error: "Die getrennte Inhaltsprüfung muss vor der Rechtefreigabe gespeichert sein." });
     item.status = "approved";
     item.workflowArea = "library";
     item.source = evidence || boundedText(body?.originalPageUrl, 1000) || item.originalPageUrl || "Nutzerbestätigung (kein Beleglink)";
@@ -1147,7 +1534,7 @@ async function handle(req, res) {
     res.end(body);
     return;
   }
-  if (["/peertube.mjs", "/nasa.mjs", "/blender-open-movies.mjs", "/license-policy.mjs", "/safe-stream-filter.mjs", "/rights-evidence.mjs", "/quality-gate.mjs", "/night-program.mjs", "/video-taxonomy.mjs", "/user-collections.mjs"].includes(url.pathname) && req.method === "GET") {
+  if (["/peertube.mjs", "/nasa.mjs", "/blender-open-movies.mjs", "/europeana.mjs", "/loc.mjs", "/open-images.mjs", "/url-safety.mjs", "/candidate-ranking.mjs", "/license-policy.mjs", "/safe-stream-filter.mjs", "/rights-evidence.mjs", "/quality-gate.mjs", "/night-program.mjs", "/video-taxonomy.mjs", "/user-collections.mjs"].includes(url.pathname) && req.method === "GET") {
     const moduleName = path.basename(url.pathname);
     const body = await fs.readFile(path.join(root, "src", moduleName));
     res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" });
@@ -1173,4 +1560,4 @@ const server = http.createServer((req, res) => {
     else res.destroy();
   });
 });
-server.listen(port, process.env.HOST || "0.0.0.0", () => console.log(`Ego Placebo Bubble Breaker läuft auf http://127.0.0.1:${server.address().port}`));
+server.listen(port, process.env.HOST || "127.0.0.1", () => console.log(`Ego Placebo Bubble Breaker läuft auf http://127.0.0.1:${server.address().port}`));

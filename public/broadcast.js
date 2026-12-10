@@ -10,15 +10,78 @@ const credit = document.querySelector("#credit");
 const connection = document.querySelector("#connection");
 const reconnect = document.querySelector("#reconnect");
 const audioEnable = document.querySelector("#audio-enable");
-const state = { items: [], played: new Set(), networkFailed: new Set(), triedSources: new Set(), current: null, transition: false, advancePending: false, status: "stopped", retryMs: 2000, stallTimer: null, audioEnabled: false, mediaTrace: [], lastTraceTime: 0, alternativeCache: new Map(), shuffle: false, sessionId: "", lastSharedPosition: 0, overlayTimer: null };
+const bubbleBumper = document.querySelector("#bubble-bumper");
+const bumperTopics = document.querySelector("#bumper-topics");
+const toggleLowerThird = document.querySelector("#toggle-lower-third");
+const toggleBumper = document.querySelector("#toggle-bumper");
+const state = { items: [], itemMeta: {}, lowerThirdEnabled: true, bumperEnabled: true, lastTopic: "", played: new Set(), networkFailed: new Set(), triedSources: new Set(), current: null, transition: false, advancePending: false, status: "stopped", retryMs: 2000, stallTimer: null, bumperTimer: null, audioEnabled: false, mediaTrace: [], lastTraceTime: 0, alternativeCache: new Map(), shuffle: false, sessionId: "", lastSharedPosition: 0, overlayTimer: null };
+
+function syncOverlayButtons() {
+  if (toggleLowerThird) {
+    toggleLowerThird.setAttribute("aria-pressed", String(state.lowerThirdEnabled));
+    toggleLowerThird.textContent = `Bauchbinde: ${state.lowerThirdEnabled ? "An" : "Aus"}`;
+  }
+  if (toggleBumper) {
+    toggleBumper.setAttribute("aria-pressed", String(state.bumperEnabled));
+    toggleBumper.textContent = `Bumper: ${state.bumperEnabled ? "An" : "Aus"}`;
+  }
+  if (!state.lowerThirdEnabled || !state.current || state.status !== "playing") {
+    credit.hidden = true;
+    credit.textContent = "";
+  } else {
+    renderLowerThird(state.current);
+  }
+}
+
+function renderLowerThird(item) {
+  if (!item || !state.lowerThirdEnabled || state.status !== "playing") {
+    credit.hidden = true;
+    credit.textContent = "";
+    return;
+  }
+  const meta = state.itemMeta?.[item.id] || {};
+  const parts = [
+    item.title ? `Titel: ${item.title}` : "",
+    meta.source ? `Quelle: ${meta.source}` : "",
+    (meta.creator || item.creator) ? `Urheber: ${meta.creator || item.creator}` : "",
+    (meta.license || item.license) ? `Lizenz: ${meta.license || item.license}` : "",
+    meta.attribution && meta.attribution !== meta.creator ? `Attribution: ${meta.attribution}` : ""
+  ].filter(Boolean);
+  credit.textContent = parts.join("  ·  ");
+  credit.hidden = parts.length === 0;
+}
+
+function hideBumper() {
+  clearTimeout(state.bumperTimer);
+  if (bubbleBumper) bubbleBumper.hidden = true;
+}
+
+function showTopicBumper(oldTopic, newTopic) {
+  if (!state.bumperEnabled || !bubbleBumper || !bumperTopics) return;
+  const fromTopic = String(oldTopic || "").trim();
+  const toTopic = String(newTopic || "").trim();
+  if (!fromTopic || !toTopic || fromTopic === toTopic) return;
+  clearTimeout(state.bumperTimer);
+  bumperTopics.textContent = `${fromTopic} → ${toTopic}`;
+  const barSpan = bubbleBumper.querySelector(".bumper-bar span");
+  if (barSpan) {
+    barSpan.style.animation = "none";
+    void barSpan.offsetWidth;
+    barSpan.style.animation = "";
+  }
+  bubbleBumper.hidden = false;
+  state.bumperTimer = setTimeout(() => { bubbleBumper.hidden = true; }, 6_000);
+}
 
 function displayStandby(heading, detail) {
   clearTimeout(state.stallTimer);
+  hideBumper();
   player.pause();
   player.removeAttribute("src");
   player.load();
   state.current = null;
   credit.textContent = "";
+  credit.hidden = true;
   title.textContent = heading;
   copy.textContent = detail;
   standby.hidden = false;
@@ -163,7 +226,10 @@ async function playNext() {
       connection.textContent = "STANDBY · KEINE FREIGEGEBENEN QUELLEN";
       return;
     }
+    const previousTopic = state.lastTopic;
+    const nextTopic = next.genre || next.videoTypeLabel || "Freigegebenes Programm";
     state.current = next;
+    state.lastTopic = nextTopic;
     state.lastSharedPosition = 0;
     clearTimeout(state.overlayTimer);
     state.triedSources = new Set([next.mediaUrl]);
@@ -171,12 +237,11 @@ async function playNext() {
     title.textContent = next.title || "Freigegebener Clip";
     broadcastTitle.textContent = next.title || "Freigegebener Clip";
     broadcastTitle.hidden = false;
-    credit.hidden = false;
     state.overlayTimer = setTimeout(() => { broadcastTitle.hidden = true; }, 10_000);
     copy.textContent = next.streamMode === "direct-https" ? `Direkter HTTPS-Medienstrom · ${next.videoTypeLabel || "Videoart unbekannt"} · keine dauerhafte Videodatei` : "Automatische lokale Wiedergabe";
     standby.hidden = true;
-    const credits = [next.creator ? `Urheber: ${next.creator}` : "", next.license ? `Lizenz / Nachweis: ${next.license}` : ""].filter(Boolean);
-    credit.textContent = credits.join("  ·  ");
+    renderLowerThird(next);
+    showTopicBumper(previousTopic, nextTopic);
     player.querySelector("track[kind='subtitles']")?.remove();
     if (next.captionsUrl) {
       const track = document.createElement("track");
@@ -227,6 +292,10 @@ async function refresh() {
     const result = await response.json();
     if (!Array.isArray(result.items)) throw new Error("Ungültige Antwort");
     state.items = await attachLowerQualitySources(result.items);
+    state.itemMeta = result.itemMeta && typeof result.itemMeta === "object" ? result.itemMeta : {};
+    if (typeof result.lowerThirdEnabled === "boolean") state.lowerThirdEnabled = result.lowerThirdEnabled;
+    if (typeof result.bumperEnabled === "boolean") state.bumperEnabled = result.bumperEnabled;
+    syncOverlayButtons();
     state.shuffle = result.playback?.shuffle === true;
     state.sessionId = result.playback?.sessionId || state.sessionId;
     const sharedId = result.playback?.itemId || null;
@@ -362,5 +431,31 @@ audioEnable.addEventListener("click", async () => {
   }
 });
 
+toggleLowerThird?.addEventListener("click", async () => {
+  state.lowerThirdEnabled = !state.lowerThirdEnabled;
+  syncOverlayButtons();
+  try {
+    await fetch("/api/broadcast/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lowerThirdEnabled: state.lowerThirdEnabled, bumperEnabled: state.bumperEnabled })
+    });
+  } catch {}
+});
+
+toggleBumper?.addEventListener("click", async () => {
+  state.bumperEnabled = !state.bumperEnabled;
+  if (!state.bumperEnabled) hideBumper();
+  syncOverlayButtons();
+  try {
+    await fetch("/api/broadcast/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lowerThirdEnabled: state.lowerThirdEnabled, bumperEnabled: state.bumperEnabled })
+    });
+  } catch {}
+});
+
 displayStandby("Sendebereit", "Warte auf einen freigegebenen Clip.");
+syncOverlayButtons();
 refresh();

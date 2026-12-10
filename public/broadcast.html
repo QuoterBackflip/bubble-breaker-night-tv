@@ -20,9 +20,19 @@
     </section>
     <button id="audio-enable" type="button" hidden>Ton einschalten</button>
     <div id="credit" class="credit" aria-live="polite"></div>
+    <section id="bubble-bumper" class="bubble-bumper" hidden aria-live="polite">
+      <div class="bumper-badge">BUBBLE BREAKER · NIGHT-TV</div>
+      <div class="bumper-headline">Blase gebrochen</div>
+      <div id="bumper-topics" class="bumper-topics"></div>
+      <div class="bumper-bar"><span></span></div>
+    </section>
+    <div id="broadcast-controls" class="broadcast-controls" aria-label="Einblendungen steuern">
+      <button id="toggle-lower-third" type="button" class="broadcast-ctrl-btn" aria-pressed="true">Bauchbinde: An</button>
+      <button id="toggle-bumper" type="button" class="broadcast-ctrl-btn" aria-pressed="true">Bumper: An</button>
+    </div>
     <div id="connection" class="connection" role="status">Verbinde mit lokalem Player …</div>
     <div id="reconnect" class="reconnect" hidden>Verbindung wird wiederhergestellt …</div>
   </main>
-  <script type="module" src="/broadcast.js?v=natural-end-transition-1"></script>
+  <script type="module" src="/broadcast.js?v=natural-end-transition-2"></script>
 </body>
 </html>

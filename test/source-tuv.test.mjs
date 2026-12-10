@@ -44,14 +44,26 @@ test("assessSourceTuvProbe maps working, partial (CCC/NASA), and failing without
   assert.equal(cccPartial.checks.licenseInfoPresent, false);
 
   const nasaConfig = TUV_SOURCES.find(s => s.id === "nasa");
-  const nasaPartial = assessSourceTuvProbe(nasaConfig, [{
+  const nasaWorking = assessSourceTuvProbe(nasaConfig, [{
     title: "Apollo 11 EVA",
     description: "NASA footage",
-    publishedAt: "1969-07-20",
+    workDate: "1969-07-20T00:00:00Z",
+    licenseUrl: "https://www.nasa.gov/nasa-brand-center/images-and-media/",
+    discoveryOnly: false,
+    directMediaUrl: "https://images-assets.nasa.gov/video/apollo-11/apollo-11~large.mp4"
+  }], { checked: true, reachable: true, detail: "Medienlink erreichbar (HTTP 200)" }, "", 60);
+  assert.equal(nasaWorking.status, "working");
+  assert.equal(nasaWorking.statusLabel, "Funktioniert");
+
+  const nasaPartial = assessSourceTuvProbe(nasaConfig, [{
+    title: "Apollo 11 Metadata Only",
+    description: "NASA footage without MP4",
+    workDate: "1969-07-20T00:00:00Z",
+    licenseUrl: "https://www.nasa.gov/nasa-brand-center/images-and-media/",
     discoveryOnly: true,
     directMediaUrl: ""
   }], { checked: false, reachable: false, detail: "Kein Medienlink zum Prüfen." }, "", 60);
-  assert.equal(nasaPartial.status, "partial");
+  assert.equal(nasaPartial.status, "failing");
 
   const failing = assessSourceTuvProbe(iaConfig, [], null, "ECONNREFUSED", 45);
   assert.equal(failing.status, "failing");

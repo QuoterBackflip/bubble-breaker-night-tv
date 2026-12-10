@@ -18,6 +18,7 @@ class AppDataStore(context: Context) {
     private val directory = File(context.filesDir, "night-tv-data").apply { mkdirs() }
     private val catalogFile = AtomicFile(File(directory, "catalog.json"))
     private val rejectedFile = AtomicFile(File(directory, "rejected_ids.json"))
+    private val checkpointFile = AtomicFile(File(directory, "playback_checkpoint.json"))
 
     val storagePathDescription: String
         get() = directory.absolutePath
@@ -40,6 +41,35 @@ class AppDataStore(context: Context) {
 
     fun saveRejectedKeys(keys: Set<String>) {
         writeAtomically(rejectedFile, JSONArray(keys.sorted()).toString())
+    }
+
+    fun loadPlaybackCheckpoint(): com.quoterbackflip.nighttv.ui.PlaybackCheckpoint? = runCatching {
+        val text = checkpointFile.baseFile.takeIf(File::exists)?.readText(Charsets.UTF_8) ?: return null
+        val json = JSONObject(text)
+        com.quoterbackflip.nighttv.ui.PlaybackCheckpoint(
+            itemId = json.optString("itemId"),
+            streamUrl = json.optString("streamUrl"),
+            positionMs = json.optLong("positionMs", 0L),
+            savedAtEpochMs = json.optLong("savedAtEpochMs", 0L),
+            wasPlaying = json.optBoolean("wasPlaying", false)
+        )
+    }.getOrNull()
+
+    fun savePlaybackCheckpoint(checkpoint: com.quoterbackflip.nighttv.ui.PlaybackCheckpoint) {
+        val json = JSONObject().apply {
+            put("itemId", checkpoint.itemId)
+            put("streamUrl", checkpoint.streamUrl)
+            put("positionMs", checkpoint.positionMs)
+            put("savedAtEpochMs", checkpoint.savedAtEpochMs)
+            put("wasPlaying", checkpoint.wasPlaying)
+        }
+        writeAtomically(checkpointFile, json.toString())
+    }
+
+    fun clearPlaybackCheckpoint() {
+        runCatching {
+            if (checkpointFile.baseFile.exists()) checkpointFile.baseFile.delete()
+        }
     }
 
     private fun writeAtomically(file: AtomicFile, contents: String) {

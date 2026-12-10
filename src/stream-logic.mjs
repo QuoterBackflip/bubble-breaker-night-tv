@@ -2,6 +2,8 @@ export const DIRECT_STREAM_MAX_BITRATE = 5_000_000;
 import { isSafePeerTubeMediaUrl } from "./peertube.mjs";
 import { isSafeBlenderMediaUrl } from "./blender-open-movies.mjs";
 import { isSafeNasaMediaUrl } from "./nasa.mjs";
+import { isSafeEuropeanaMediaUrl } from "./europeana.mjs";
+import { isSafeLocMediaUrl } from "./loc.mjs";
 import { isNonCommercialLicense } from "./license-policy.mjs";
 
 export function chooseDirectSource(item) {
@@ -41,6 +43,8 @@ export function canPlay(item) {
   const directCcc = item?.cccGuid && isSafeCccMediaUrl(item.directMediaUrl);
   const directPeerTube = item?.peerTubeUuid && (item?.provider === "blender-open-movies" ? isSafeBlenderMediaUrl(item.directMediaUrl, item.peerTubeUuid) : isSafePeerTubeMediaUrl(item.directMediaUrl, item.peerTubeInstance));
   const directNasa = item?.nasaId && isSafeNasaMediaUrl(item.directMediaUrl);
+  const directEuropeana = item?.europeanaId && isSafeEuropeanaMediaUrl(item.directMediaUrl);
+  const directLoc = item?.locId && isSafeLocMediaUrl(item.directMediaUrl);
   const noDerivativesTermsAllowed = item?.noDerivatives !== true || item?.rightsReview?.noDerivativesTermsChecked === true;
   const mediaTypeRightsAllowed = item?.videoType === "music-video"
     ? item?.rightsReview?.musicAndMasterRightsChecked === true && item?.rightsReview?.visualRightsChecked === true
@@ -54,7 +58,7 @@ export function canPlay(item) {
     mediaTypeRightsAllowed && hasAssetSpecificRightsEvidence(item) &&
     typeof item.source === "string" && item.source.trim() &&
     item.redistribution === true &&
-    (localFile || directCommons || directArchive || directCcc || directPeerTube || directNasa)
+    (localFile || directCommons || directArchive || directCcc || directPeerTube || directNasa || directEuropeana || directLoc)
   );
 }
 

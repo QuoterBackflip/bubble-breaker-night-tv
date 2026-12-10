@@ -29,3 +29,30 @@ export function getAutoRightsEvidence(item) {
   }
   return "";
 }
+
+// Finds text fields from an earlier catalog entry of the same source/provider to prefill
+// form inputs ONLY. Never touches approval checkboxes, status, or send-list flags.
+export function findRightsTemplateForSource(catalog, targetItem) {
+  if (!Array.isArray(catalog) || !targetItem) return null;
+  const targetProvider = String(targetItem.provider || "").trim().toLowerCase();
+  const targetSource = String(targetItem.source || "").trim().toLowerCase();
+  const match = catalog.find(entry => {
+    if (!entry || entry.id === targetItem.id) return false;
+    const sameProvider = targetProvider && String(entry.provider || "").trim().toLowerCase() === targetProvider;
+    const sameSource = targetSource && String(entry.source || "").trim().toLowerCase() === targetSource;
+    if (!sameProvider && !sameSource) return false;
+    return Boolean(
+      String(entry.rightsEvidenceUrl || "").trim() ||
+      String(entry.rightsHolder || "").trim() ||
+      String(entry.rightsTemplateNote || entry.rightsNote || entry.contentReview?.notes || entry.contentReview?.note || "").trim()
+    );
+  });
+  if (!match) return null;
+  return {
+    rightsEvidenceUrl: parseHttps(match.rightsEvidenceUrl) || "",
+    rightsHolder: String(match.rightsHolder || "").trim(),
+    notes: String(match.rightsTemplateNote || match.rightsNote || match.contentReview?.notes || match.contentReview?.note || "").trim(),
+    fromTitle: String(match.title || ""),
+    fromSource: String(match.source || "")
+  };
+}

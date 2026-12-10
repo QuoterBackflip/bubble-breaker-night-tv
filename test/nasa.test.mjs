@@ -82,3 +82,45 @@ test("NASA playback accepts a user-attested rights review without requiring a li
   assert.equal(canPlay({ ...approved, rightsEvidenceUrl: "", source: "https://images.nasa.gov/details/asset-1", rightsReview: { ...approved.rightsReview, evidenceProvided: false } }), true);
   assert.equal(canPlay(approved), true);
 });
+
+test("NASA adapter supports HTTPS asset links and parses metadata.json duration, language, and thumbnails", async () => {
+  const fetchMock = async url => {
+    const u = String(url);
+    if (u.includes("/search?")) return jsonResponse({
+      collection: {
+        items: [{
+          href: "https://images-assets.nasa.gov/video/apollo-11/collection.json",
+          links: [{ rel: "preview", href: "https://images-assets.nasa.gov/video/apollo-11/apollo-11~thumb.jpg", render: "image" }],
+          data: [{ nasa_id: "apollo-11", media_type: "video", title: "Apollo 11 EVA", description: "Restored lunar surface film.", date_created: "1969-07-20T00:00:00Z", center: "JSC", keywords: ["Apollo", "Moon"] }]
+        }]
+      }
+    });
+    if (u.includes("/asset/apollo-11")) return jsonResponse({
+      collection: {
+        items: [
+          { href: "https://images-assets.nasa.gov/video/apollo-11/apollo-11~large.mp4" },
+          { href: "http://images-assets.nasa.gov/video/apollo-11/metadata.json" }
+        ]
+      }
+    });
+    if (u === "https://images-assets.nasa.gov/video/apollo-11/metadata.json") return jsonResponse({
+      "QuickTime:Duration": "0:24:15",
+      "QuickTime:MediaLanguageCode": "eng",
+      "QuickTime:ImageWidth": 1920,
+      "QuickTime:ImageHeight": 1080
+    });
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  const records = await searchNasaVideos("apollo", fetchMock, { limit: 3 });
+  assert.equal(records.length, 1);
+  assert.equal(records[0].directMediaUrl, "https://images-assets.nasa.gov/video/apollo-11/apollo-11~large.mp4");
+  assert.equal(records[0].thumbnailUrl, "https://images-assets.nasa.gov/video/apollo-11/apollo-11~thumb.jpg");
+  assert.equal(records[0].durationSeconds, 1455);
+  assert.equal(records[0].language, "Englisch");
+  assert.equal(records[0].width, 1920);
+  assert.equal(records[0].height, 1080);
+  assert.equal(records[0].creator, "NASA (JSC)");
+  assert.equal(records[0].discoveryOnly, false);
+  assert.equal(records[0].technicallyEligible, true);
+});
+

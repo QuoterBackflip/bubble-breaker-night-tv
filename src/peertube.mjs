@@ -1,5 +1,6 @@
 import { assessSafeStreamMetadata } from "./safe-stream-filter.mjs";
 import { isNonCommercialLicense } from "./license-policy.mjs";
+import { parsePeerTubeExtraInstances } from "./url-safety.mjs";
 
 // Verified CC-friendly PeerTube instances checked live against their REST search API.
 // All hosts serve direct MP4 streams under their own HTTPS origin and support licenceOneOf filtering.
@@ -24,17 +25,23 @@ function plain(value, max = 1200) {
   return String(value ?? "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
-function safeInstance(value) {
+export function getPeerTubeInstances(options = {}) {
+  const extra = parsePeerTubeExtraInstances(options.extraInstances ?? process.env.PEERTUBE_EXTRA_INSTANCES);
+  return [...new Set([...PEERTUBE_INSTANCES, ...extra])];
+}
+
+function safeInstance(value, allowedInstances = getPeerTubeInstances()) {
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && PEERTUBE_INSTANCES.includes(url.origin) && !url.username && !url.password && !url.port
+    return url.protocol === "https:" && allowedInstances.includes(url.origin) && !url.username && !url.password && !url.port
       ? url.origin : "";
   } catch { return ""; }
 }
 
-export function isSafePeerTubeMediaUrl(value, instance) {
+export function isSafePeerTubeMediaUrl(value, instance, options = {}) {
   try {
-    const base = safeInstance(instance);
+    const allowed = options.allowedInstances || getPeerTubeInstances(options);
+    const base = safeInstance(instance, allowed);
     const url = new URL(value);
     const documentedWebVideo = /^\/static\/web-videos\/[A-Za-z0-9._-]+\.mp4$/i.test(url.pathname);
     const playlistVideo = /^\/static\/streaming-playlists\/(?:hls|web-videos)\/[0-9a-f-]{36}\/[A-Za-z0-9._-]+\.mp4$/i.test(url.pathname);
@@ -49,9 +56,9 @@ function licenseInfo(license) {
   return { id: Number.isInteger(id) ? id : null, name: CC_LICENSES.get(id) || name, eligibleSignal: CC_LICENSES.has(id) };
 }
 
-function normalizeDetail(instance, video, detail) {
+function normalizeDetail(instance, video, detail, minDuration = MIN_DURATION, allowedInstances = getPeerTubeInstances()) {
   const durationSeconds = Number(video?.duration ?? detail?.duration);
-  if (!Number.isFinite(durationSeconds) || durationSeconds < MIN_DURATION || durationSeconds > MAX_DURATION || video?.isLive) return null;
+  if (!Number.isFinite(durationSeconds) || durationSeconds < minDuration || durationSeconds > MAX_DURATION || video?.isLive) return null;
   const uuid = String(video?.uuid || detail?.uuid || "");
   if (!/^[0-9a-f-]{36}$/i.test(uuid)) return null;
   const files = (Array.isArray(detail?.files) ? detail.files : [])
@@ -61,7 +68,7 @@ function normalizeDetail(instance, video, detail) {
     Array.isArray(playlist?.files) ? playlist.files.filter(file => file?.hasVideo !== false).map(file => file?.fileUrl || file?.fileDownloadUrl || "") : []);
   // Prefer standalone browser-compatible Web Video files. PeerTube's playlist
   // files are fragmented for its own streaming player, so they are a fallback.
-  const directMediaUrl = [...files, ...playlistFiles].find(url => isSafePeerTubeMediaUrl(url, instance));
+  const directMediaUrl = [...files, ...playlistFiles].find(url => isSafePeerTubeMediaUrl(url, instance, { allowedInstances }));
   if (!directMediaUrl) return null;
   const title = plain(detail?.name || video?.name || "PeerTube-Video", 180);
   const description = plain(detail?.description || video?.description, 1400);
@@ -72,7 +79,7 @@ function normalizeDetail(instance, video, detail) {
   const license = licenseInfo(detail?.licence || video?.licence);
   if (isNonCommercialLicense({ licenseName: license.name, licenseId: `PeerTube:${license.id}` })) return null;
   const publishedAt = String(detail?.publishedAt || video?.publishedAt || "");
-  const origin = safeInstance(instance);
+  const origin = safeInstance(instance, allowedInstances);
   const pageUrl = `${origin}/videos/watch/${encodeURIComponent(uuid)}`;
   const creator = plain(detail?.account?.displayName || detail?.account?.name || detail?.channel?.displayName || "", 240);
   const contentSafety = assessSafeStreamMetadata({ title, description, categories, contentLabels });
@@ -102,21 +109,24 @@ export async function searchPeerTubeVideos(query, fetchImpl = fetch, options = {
   const term = plain(query, 320);
   if (!term) throw new Error("Gib einen Suchbegriff ein.");
   const target = Math.max(1, Math.min(25, Math.floor(Number(options.limit) || 10)));
-  const maxPages = Math.max(1, Math.min(MAX_PAGES_PER_INSTANCE, Math.floor(Number(options.pages) || MAX_PAGES_PER_INSTANCE)));
+  const startPage = Math.max(1, Math.min(5, Math.floor(Number(options.page) || 1)));
+  const maxPages = Math.max(1, Math.min(5, Math.floor(Number(options.pages) || MAX_PAGES_PER_INSTANCE)));
+  const minDuration = Math.max(5 * 60, Math.min(MIN_DURATION, Math.floor(Number(options.minDurationSeconds) || MIN_DURATION)));
   const perInstanceTarget = Math.max(2, Math.ceil(target / 3));
   const records = new Map();
   const errors = [];
   const licensePasses = options.ccOnly === true ? [1, 2, 7, 8] : [1, 2, 7, 8, 3, null];
-  for (const instance of PEERTUBE_INSTANCES) {
+  const instances = getPeerTubeInstances(options);
+  for (const instance of instances) {
     const discovered = new Map();
     // Query commercial-restream-friendly CC licences first (1=CC BY, 2=CC BY-SA,
     // 7=CC0, 8=PD) using both legacy `licence` and PeerTube v5+ `licenceOneOf`,
     // restricted to local videos so direct media URLs match the instance host.
     for (const licence of licensePasses) {
-      let start = 0;
+      let start = (startPage - 1) * PAGE_SIZE;
       for (let page = 0; page < maxPages; page += 1) {
         const url = new URL(`${instance}/api/v1/search/videos`);
-        for (const [key, value] of Object.entries({ search: term, count: PAGE_SIZE, start, durationMin: MIN_DURATION, durationMax: MAX_DURATION, nsfw: "false", isLocal: "true", sort: "-publishedAt" })) url.searchParams.set(key, String(value));
+        for (const [key, value] of Object.entries({ search: term, count: PAGE_SIZE, start, durationMin: minDuration, durationMax: MAX_DURATION, nsfw: "false", isLocal: "true", sort: "-publishedAt" })) url.searchParams.set(key, String(value));
         if (licence != null) {
           url.searchParams.set("licence", String(licence));
           url.searchParams.set("licenceOneOf", String(licence));
@@ -136,11 +146,11 @@ export async function searchPeerTubeVideos(query, fetchImpl = fetch, options = {
     for (const video of discovered.values()) {
       if (checked >= MAX_DETAILS || instanceAdded >= perInstanceTarget || records.size >= target) break;
       const duration = Number(video.duration);
-      if (duration < MIN_DURATION || duration > MAX_DURATION) continue;
+      if (duration < minDuration || duration > MAX_DURATION) continue;
       checked += 1;
       try {
         const detail = await getJson(`${instance}/api/v1/videos/${encodeURIComponent(video.uuid)}`, fetchImpl);
-        const record = normalizeDetail(instance, video, detail);
+        const record = normalizeDetail(instance, video, detail, minDuration, instances);
         if (record && !records.has(record.pageId)) {
           records.set(record.pageId, record);
           instanceAdded += 1;

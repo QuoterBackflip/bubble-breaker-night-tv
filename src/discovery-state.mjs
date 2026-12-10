@@ -1,8 +1,10 @@
 export const HISTORY_PAGE_LIMIT = 5_000;
 export const HISTORY_TOPIC_LIMIT = 80;
 export const TOPIC_COOLDOWN = 16;
+export const MIN_SHORT_WINDOW_SECONDS = 5 * 60;
 export const MIN_STANDARD_SECONDS = 20 * 60;
 export const MAX_STANDARD_SECONDS = 150 * 60;
+export const MAX_DISCOVERY_PAGE_DEPTH = 5;
 export const MAX_DISCOVERY_PER_CLUSTER = 3;
 export const MAX_DISCOVERY_PER_REGION = 5;
 
@@ -16,7 +18,11 @@ function firstList(...values) {
 }
 
 function normalizePageIds(value) {
-  return [...new Set(listValues(value).map(id => String(id).trim()).filter(id => /^\d{1,20}$/.test(id) || /^(?:ia|prelinger|osm|fedflix|ccc|nasa):[\w .-]{1,120}$/.test(id) || /^pt:[a-z0-9.-]{1,253}:[0-9a-f-]{36}$/i.test(id)))].slice(-HISTORY_PAGE_LIMIT);
+  return [...new Set(listValues(value).map(id => String(id).trim()).filter(id =>
+    /^\d{1,20}$/.test(id) ||
+    /^(?:ia|prelinger|osm|fedflix|ccc|nasa|ia-cursor|eu|loc|commons-cat):[\w .:/()-]{1,160}$/.test(id) ||
+    /^pt:[a-z0-9.-]{1,253}:[0-9a-f-]{36}$/i.test(id)
+  ))].slice(-HISTORY_PAGE_LIMIT);
 }
 
 export function normalizeDiscoveryHistory(value) {
@@ -112,6 +118,23 @@ export function classifyDiscoveryDuration(seconds) {
   return "standard";
 }
 
+export function isWithinDiscoveryDurationWindow(seconds, includeShort5To20 = false) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value <= 0) return false;
+  const minSeconds = includeShort5To20 === true ? MIN_SHORT_WINDOW_SECONDS : MIN_STANDARD_SECONDS;
+  return value >= minSeconds && value <= MAX_STANDARD_SECONDS;
+}
+
+export function resolveDurationWindow(includeShort5To20 = false) {
+  const shortEnabled = includeShort5To20 === true;
+  return {
+    includeShort5To20: shortEnabled,
+    minSeconds: shortEnabled ? MIN_SHORT_WINDOW_SECONDS : MIN_STANDARD_SECONDS,
+    maxSeconds: MAX_STANDARD_SECONDS,
+    label: shortEnabled ? "5–150 Min. (inkl. 5–20 Min. Kurzvideo-Ausnahme)" : "20–150 Min."
+  };
+}
+
 export function canStageDiscoveryDuration(seconds, shortException = false) {
   const kind = classifyDiscoveryDuration(seconds);
   return kind === "standard" || (kind === "short" && shortException === true);
@@ -129,7 +152,7 @@ export function filterCurrentSearchResults(results, sessionId) {
   return results.filter(item => !item.searchSessionId || item.searchSessionId === sessionId);
 }
 
-const ALLOWED_DISCOVERY_SOURCES = ["commons", "commons-cc", "internet-archive", "opensource-movies", "fedflix", "prelinger", "blender-open-movies", "nasa", "ccc-media", "peertube"];
+const ALLOWED_DISCOVERY_SOURCES = ["commons", "commons-cc", "internet-archive", "opensource-movies", "fedflix", "prelinger", "blender-open-movies", "nasa", "ccc-media", "peertube", "europeana", "loc"];
 
 const SURPRISE_TOPIC_DECK = [
   "documentary", "science", "astronomy", "animation", "computer", "cryptography",
@@ -137,6 +160,43 @@ const SURPRISE_TOPIC_DECK = [
   "electronics", "music", "ocean", "history", "retrocomputing", "space",
   "physics", "festival", "observatory", "wildlife", "cinema", "technology",
   "Dokumentation", "Wissenschaft", "Technik", "Weltraum"
+];
+
+const COMMONS_SURPRISE_TERMS = [
+  "documentary", "nature", "science", "architecture", "history", "railway",
+  "wildlife", "observatory", "ocean", "festival", "aviation", "culture",
+  "film", "astronomy", "craftsmanship", "music"
+];
+
+const COMMONS_CC_SURPRISE_TERMS = [
+  "documentary", "nature", "lecture", "science", "animation", "history",
+  "architecture", "wildlife", "ocean", "astronomy", "music", "culture"
+];
+
+const CCC_SURPRISE_TERMS = [
+  "cryptography", "computer", "privacy", "network", "hardware", "science",
+  "lecture", "Technik", "security", "linux", "open source", "software",
+  "space", "retrocomputing", "Datenschutz", "Chaos"
+];
+
+const IA_SURPRISE_TERMS = [
+  "documentary", "science", "history", "nature", "film", "animation",
+  "space", "technology", "silent film", "feature film", "architecture", "aviation"
+];
+
+const NASA_SURPRISE_TERMS = [
+  "apollo", "galaxy", "observatory", "mars", "solar", "telescope",
+  "iss", "nebula", "artemis", "hubble"
+];
+
+const PRELINGER_SURPRISE_TERMS = [
+  "industry", "city", "transport", "science", "highway", "school",
+  "engineering", "aviation", "architecture"
+];
+
+const PEERTUBE_SURPRISE_TERMS = [
+  "documentary", "lecture", "science", "linux", "nature", "history",
+  "animation", "technology", "music", "astronomy"
 ];
 
 export function buildChaosBatchPlan(topics, sources = ["commons", "internet-archive"]) {
@@ -165,42 +225,63 @@ export function buildChaosBatchPlan(topics, sources = ["commons", "internet-arch
   if (options.surpriseRotation === true && !theme && videoType === "all") {
     const recentTopics = Array.isArray(options.recentTopics) ? options.recentTopics : [];
     const deck = buildChaosTopicDeck(SURPRISE_TOPIC_DECK, recentTopics);
+    const maxPageDepth = Math.max(1, Math.min(MAX_DISCOVERY_PAGE_DEPTH, Math.floor(Number(options.maxPageDepth) || MAX_DISCOVERY_PAGE_DEPTH)));
+    const runOffset = recentTopics.length;
     const sourceTopicFor = (source, idx) => {
-      if (source === "blender-open-movies") return ["Big Buck Bunny", "Sintel", "Tears of Steel"][idx % 3];
-      if (source === "ccc-media") return ["cryptography", "computer", "privacy", "network", "hardware", "science", "lecture", "Technik"][idx % 8];
-      if (source === "nasa") return ["apollo", "galaxy", "observatory", "mars", "solar", "telescope"][idx % 6];
-      if (source === "prelinger") return ["industry", "city", "transport", "science", "highway", "school"][idx % 6];
-      return deck[idx % deck.length] || variants[idx % variants.length];
+      const pos = idx + runOffset;
+      if (source === "blender-open-movies") return ["Big Buck Bunny", "Sintel", "Tears of Steel"][pos % 3];
+      if (source === "ccc-media") return CCC_SURPRISE_TERMS[pos % CCC_SURPRISE_TERMS.length];
+      if (source === "commons") return COMMONS_SURPRISE_TERMS[pos % COMMONS_SURPRISE_TERMS.length];
+      if (source === "commons-cc") return COMMONS_CC_SURPRISE_TERMS[pos % COMMONS_CC_SURPRISE_TERMS.length];
+      if (source === "nasa") return NASA_SURPRISE_TERMS[pos % NASA_SURPRISE_TERMS.length];
+      if (source === "prelinger") return PRELINGER_SURPRISE_TERMS[pos % PRELINGER_SURPRISE_TERMS.length];
+      if (source === "peertube") return PEERTUBE_SURPRISE_TERMS[pos % PEERTUBE_SURPRISE_TERMS.length];
+      if (["internet-archive", "opensource-movies", "fedflix"].includes(source)) return IA_SURPRISE_TERMS[pos % IA_SURPRISE_TERMS.length];
+      return deck[pos % deck.length] || variants[pos % variants.length];
     };
-    const randomPage = () => 1 + (recentTopics.length % 3);
+    const clampPage = page => Math.max(1, Math.min(maxPageDepth, page));
     tiers.push({
       tier: 1,
-      label: "Überraschung · Themenrotation",
+      label: "Überraschung · Themenrotation (Seite 1)",
       queries: sourceList.map((source, index) => ({ source, query: sourceTopicFor(source, index), page: 1 }))
     });
     tiers.push({
       tier: 2,
-      label: "Quellenkategorien · Vielfalt",
+      label: "Quellenkategorien · Vielfalt (Seiten 2–3)",
       queries: sourceList.flatMap((source, index) => {
-        const altQuery = source === "commons" ? "documentary film"
-          : source === "commons-cc" ? deck[(index + 3) % deck.length] || "nature"
-            : source === "internet-archive" ? ["collection:opensource_movies", "collection:feature_films"][index % 2]
+        const altQuery = source === "commons" ? COMMONS_SURPRISE_TERMS[(index + runOffset + 3) % COMMONS_SURPRISE_TERMS.length]
+          : source === "commons-cc" ? COMMONS_CC_SURPRISE_TERMS[(index + runOffset + 3) % COMMONS_CC_SURPRISE_TERMS.length]
+            : source === "internet-archive" ? ["collection:opensource_movies", "collection:feature_films"][(index + runOffset) % 2]
               : source === "opensource-movies" ? "animation"
                 : source === "fedflix" ? "science"
                   : source === "prelinger" ? "documentary"
                     : source === "blender-open-movies" ? "Sintel"
-                      : source === "ccc-media" ? "conference talk"
-                        : source === "peertube" ? deck[(index + 5) % deck.length] || "lecture"
-                          : "space";
-        return [{ source, query: altQuery, page: 1 }, { source, query: sourceTopicFor(source, index + sourceList.length), page: randomPage() }];
+                      : source === "ccc-media" ? CCC_SURPRISE_TERMS[(index + runOffset + 4) % CCC_SURPRISE_TERMS.length]
+                        : source === "peertube" ? PEERTUBE_SURPRISE_TERMS[(index + runOffset + 3) % PEERTUBE_SURPRISE_TERMS.length]
+                          : NASA_SURPRISE_TERMS[(index + runOffset + 2) % NASA_SURPRISE_TERMS.length];
+        return [
+          { source, query: altQuery, page: clampPage(2) },
+          { source, query: sourceTopicFor(source, index + sourceList.length + 1), page: clampPage(3) }
+        ];
       })
     });
     tiers.push({
       tier: 3,
-      label: "Tiefe Archivseiten",
-      queries: sourceList.map((source, index) => ({ source, query: sourceTopicFor(source, index + 2), page: 2 }))
+      label: "Tiefe Archivseiten (Seiten 4–5)",
+      queries: sourceList.flatMap((source, index) => {
+        const deepQueries = [
+          { source, query: sourceTopicFor(source, index + 5), page: clampPage(4) }
+        ];
+        if (maxPageDepth >= 5) {
+          deepQueries.push({ source, query: sourceTopicFor(source, index + 9), page: clampPage(5) });
+        }
+        return deepQueries;
+      })
     });
-    return tiers.flatMap(entry => entry.queries.map(({ source, query, page = 1 }) => ({ topic: query || "Überrasch mich", query, source, page, tier: entry.tier, tierLabel: entry.label, videoType })));
+    const rawPlan = tiers.flatMap(entry => entry.queries.map(({ source, query, page = 1 }) => ({
+      topic: query || "Überrasch mich", query, source, page, tier: entry.tier, tierLabel: entry.label, videoType
+    })));
+    return options.knownPages instanceof Set ? filterUnseenDiscoveryPlan(rawPlan, options.knownPages) : rawPlan;
   }
 
   const rotatedTerms = sourceList.map((source, index) => ({ source, query: variants[index % variants.length] }));
@@ -250,6 +331,29 @@ export function normalizeChaosSession(value) {
     searchSessionId: typeof value.searchSessionId === "string" ? value.searchSessionId.slice(0, 80) : "", runLog };
 }
 
+export function discoveryPageQueryKey(source, query, page = 1) {
+  const safeSource = String(source || "").trim().toLowerCase();
+  const safeQuery = String(query || "").trim().toLowerCase().slice(0, 160);
+  const safePage = Math.max(1, Math.min(20, Math.floor(Number(page) || 1)));
+  return `query:${safeSource}:p${safePage}:${safeQuery}`;
+}
+
+export function isKnownDiscoveryPage(known, pageId, sha1 = "") {
+  if (!(known instanceof Set)) return false;
+  const id = String(pageId || "").trim();
+  if (id && known.has(id)) return true;
+  const checksum = String(sha1 || "").trim().toLowerCase();
+  return Boolean(checksum && known.has(`sha1:${checksum}`));
+}
+
+export function filterUnseenDiscoveryPlan(plan, known) {
+  if (!(known instanceof Set)) return Array.isArray(plan) ? [...plan] : [];
+  return (Array.isArray(plan) ? plan : []).filter(item => {
+    const key = discoveryPageQueryKey(item?.source, item?.query, item?.page || 1);
+    return !known.has(key);
+  });
+}
+
 export function rememberKnownDiscoveryPage(known, pageId, sha1 = "") {
   if (!(known instanceof Set)) throw new TypeError("Known discovery IDs must be stored in a Set.");
   const id = String(pageId || "").trim();
@@ -258,3 +362,4 @@ export function rememberKnownDiscoveryPage(known, pageId, sha1 = "") {
   if (checksum) known.add(`sha1:${checksum}`);
   return known;
 }
+
