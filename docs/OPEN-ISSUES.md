@@ -5,7 +5,7 @@ Stand: 10. Dezember 2026
 ## Erledigt (Runde 1 – 3)
 
 ### Runde 1: Stabilität & CI
-- **Android Foreground-Playback & Locks**: `NightPlaybackService` (`foregroundServiceType="mediaPlayback"`) mit Benachrichtigung, `WifiLock` und `PARTIAL_WAKE_LOCK` während aktiver Wiedergabe, inklusive sauberer Freigabe beim Stopp (`AndroidManifest.xml`, `NightPlaybackService.kt`).
+- **Android Foreground-Playback & Locks**: `NightPlaybackService` (`foregroundServiceType="mediaPlayback"`, `START_NOT_STICKY`, sofortiges `stopSelf()` bei `Intent == null`) mit Benachrichtigung, `WifiLock` und `PARTIAL_WAKE_LOCK` (Timeout-Erneuerung bei jedem `startOrUpdate`, zuverlässige Freigabe beim Stoppen) sowie Runtime-Abfrage von `POST_NOTIFICATIONS` ab API 33 beim ersten Öffnen des Sendung-Tabs (bei Ablehnung läuft die Wiedergabe weiter und zeigt einen kurzen Statushinweis; Logik geprüft durch `NightPlaybackPolicyTest.kt`).
 - **Gapless Prefetch & Lokales Notfallbild**: ExoPlayer-Playlist-Prefetch über `mediaItems` mit `DefaultLoadControl`, lokaler Fallback-Loop (`LocalEmergencySlateLoop`) bei >5 Sekunden Pufferverlust oder Stream-Fehlern und automatischer Rückkehr.
 - **Rotierendes Diagnose-Log & Absturz-Wiederaufnahme**: `DiagnosticsLogger` (max. 1 MB rotierend in `filesDir`) mit Fehlercodes, Rebuffer, Netzwerkwechseln, Thermal-Status (`PowerManager`), Ladezustand und Share-Export im Quellen-Tab; `PlaybackCheckpoint` (alle 10 Sekunden) mit automatischer Wiederaufnahme innerhalb von 10 Minuten.
 - **GitHub Actions CI**: `.github/workflows/ci.yml` führt `npm run build && npm test` (Node 22) sowie Android `assembleDebug` und `testDebugUnitTest` (JDK 17) aus und lädt die Debug-APK als Artifact hoch.
@@ -31,5 +31,5 @@ Stand: 10. Dezember 2026
 
 ## Ungeprüft (Lokale Container-Umgebung)
 
-- **Android Gradle Build & Unit-Tests**: In dieser Container-Umgebung sind weder JDK (`javac`), Android SDK noch Gradle installiert. `./gradlew assembleDebug` und `./gradlew testDebugUnitTest` (inklusive `PlaybackStabilityTest.kt`, `RightsGateTest.kt` usw.) sowie ein physischer Gerätetest auf Android sind daher lokal nicht ausgeführt und werden über `.github/workflows/ci.yml` abgedeckt.
+- **Android Gradle Build & Unit-Tests**: In dieser Container-Umgebung sind weder JDK (`javac`), Android SDK noch Gradle installiert. `./gradlew assembleDebug` und `./gradlew testDebugUnitTest` (inklusive `PlaybackStabilityTest.kt`, `NightPlaybackPolicyTest.kt`, `RightsGateTest.kt` usw.) sowie ein physischer Gerätetest (inkl. Android-13+-Dialog für `POST_NOTIFICATIONS`) sind daher lokal nicht ausgeführt und werden über `.github/workflows/ci.yml` abgedeckt.
 - **Live-Twitch-IRC & 5-Mbit/s-Dauertest**: Echte TLS-IRC-Verbindungen gegen `irc.chat.twitch.tv:6697`, echte HTTP-Abfragen an Europeana/LoC sowie ein Langlauf-/Soak-Test unter gedrosselten 5 Mbit/s und Browser-Sichttest von `/broadcast` wurden nicht gegen Live-Gegenstellen gefahren (Adapter und Poll-Parser sind mit gemockten Antworten getestet).

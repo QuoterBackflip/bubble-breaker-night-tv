@@ -1,10 +1,15 @@
 package com.quoterbackflip.nighttv.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -68,7 +73,9 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -95,6 +102,7 @@ import com.quoterbackflip.nighttv.model.SourceFetchOutcome
 import com.quoterbackflip.nighttv.model.VideoTypeOption
 import com.quoterbackflip.nighttv.model.WorkflowArea
 import com.quoterbackflip.nighttv.playback.NightPlaybackService
+import com.quoterbackflip.nighttv.playback.NotificationPermissionPolicy
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -131,6 +139,42 @@ fun NightTvApp() {
     var rejectedKeys by remember { mutableStateOf(dataStore.loadRejectedKeys()) }
     var isOnline by remember { mutableStateOf(networkMonitor.isOnline()) }
     var statusMessage by remember { mutableStateOf("") }
+    var notificationPermissionRequested by rememberSaveable { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            diagnosticsLogger.log("PERMISSION", "POST_NOTIFICATIONS erteilt")
+        } else {
+            diagnosticsLogger.log("PERMISSION", "POST_NOTIFICATIONS abgelehnt – Wiedergabe läuft weiter")
+            statusMessage = NotificationPermissionPolicy.DENIED_STATUS_NOTICE
+        }
+    }
+
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == 2) {
+            val isGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+            if (NotificationPermissionPolicy.shouldRequestRuntimePermission(
+                    sdkInt = Build.VERSION.SDK_INT,
+                    alreadyRequested = notificationPermissionRequested,
+                    isGranted = isGranted
+                )
+            ) {
+                notificationPermissionRequested = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                notificationPermissionRequested = true
+            }
+        }
+    }
 
     DisposableEffect(networkMonitor, diagnosticsLogger) {
         val unregisterNet = networkMonitor.observeOnline { online ->

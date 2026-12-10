@@ -428,3 +428,34 @@ test("Runde 2 & 3 server endpoints enforce safety invariants and expose overlays
   assert.equal(broadcast.itemMeta[approvedId].source, "Library of Congress");
   assert.equal(broadcast.items.some(i => i.id === candidateId), false);
 });
+
+test("Android NightPlaybackService enforces START_NOT_STICKY, null-intent stopSelf, WakeLock renewal, and API 33 POST_NOTIFICATIONS prompt", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const service = await readFile(new URL("../android/app/src/main/java/com/quoterbackflip/nighttv/playback/NightPlaybackService.kt", import.meta.url), "utf8");
+  const policy = await readFile(new URL("../android/app/src/main/java/com/quoterbackflip/nighttv/playback/NightPlaybackPolicy.kt", import.meta.url), "utf8");
+  const appKt = await readFile(new URL("../android/app/src/main/java/com/quoterbackflip/nighttv/ui/NightTvApp.kt", import.meta.url), "utf8");
+  const unitTest = await readFile(new URL("../android/app/src/test/java/com/quoterbackflip/nighttv/playback/NightPlaybackPolicyTest.kt", import.meta.url), "utf8");
+
+  assert.doesNotMatch(service, /START_STICKY\b/);
+  assert.match(service, /return START_NOT_STICKY/);
+  assert.match(service, /hasIntent = intent != null/);
+  assert.match(service, /ServiceCommandAction\.STOP_IMMEDIATELY/);
+  assert.match(service, /stopSelf\(\)/);
+  assert.match(service, /wakeLockController\.renewOnStartOrUpdate/);
+  assert.match(service, /wakeLockController\.releaseOnStop/);
+  assert.doesNotMatch(service, /if\s*\(\s*wakeLock\?\.isHeld\s*==\s*false\s*\)/);
+
+  assert.match(policy, /fun evaluateStartCommand/);
+  assert.match(policy, /fun renewOnStartOrUpdate/);
+  assert.match(policy, /fun releaseOnStop/);
+  assert.match(policy, /fun shouldRequestRuntimePermission/);
+
+  assert.match(appKt, /Manifest\.permission\.POST_NOTIFICATIONS/);
+  assert.match(appKt, /Build\.VERSION_CODES\.TIRAMISU/);
+  assert.match(appKt, /ActivityResultContracts\.RequestPermission\(\)/);
+  assert.match(appKt, /DENIED_STATUS_NOTICE/);
+
+  assert.match(unitTest, /nullIntentStopsServiceImmediatelyWithStartNotSticky/);
+  assert.match(unitTest, /wakeLockRenewsTimeoutOnEveryStartOrUpdateAndReleasesOnStop/);
+});
+

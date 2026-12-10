@@ -24,11 +24,17 @@ import com.quoterbackflip.nighttv.R
 class NightPlaybackService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private val wakeLockController = WakeLockLeaseController(PlaybackServicePolicy.DEFAULT_WAKE_LOCK_TIMEOUT_MS)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        val decision = PlaybackServicePolicy.evaluateStartCommand(
+            hasIntent = intent != null,
+            action = intent?.action,
+            stopAction = ACTION_STOP
+        )
+        if (decision.action == ServiceCommandAction.STOP_IMMEDIATELY) {
             stopAndRelease()
             return START_NOT_STICKY
         }
@@ -47,7 +53,7 @@ class NightPlaybackService : Service() {
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
         acquireLocks()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -62,7 +68,9 @@ class NightPlaybackService : Service() {
 
     private fun stopAndRelease() {
         releaseLocks()
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
         stopSelf()
     }
 
@@ -74,9 +82,13 @@ class NightPlaybackService : Service() {
                 "NightTv:PlaybackPartialWakeLock"
             )?.apply { setReferenceCounted(false) }
         }
-        runCatching {
-            if (wakeLock?.isHeld == false) {
-                wakeLock?.acquire(6L * 60L * 60L * 1000L)
+        wakeLock?.let { lock ->
+            runCatching {
+                wakeLockController.renewOnStartOrUpdate(object : WakeLockHandle {
+                    override val isHeld: Boolean get() = lock.isHeld
+                    override fun acquire(timeoutMs: Long) = lock.acquire(timeoutMs)
+                    override fun release() = lock.release()
+                })
             }
         }
 
@@ -100,12 +112,21 @@ class NightPlaybackService : Service() {
     }
 
     private fun releaseLocks() {
-        runCatching {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
+        wakeLock?.let { lock ->
+            runCatching {
+                wakeLockController.releaseOnStop(object : WakeLockHandle {
+                    override val isHeld: Boolean get() = lock.isHeld
+                    override fun acquire(timeoutMs: Long) = lock.acquire(timeoutMs)
+                    override fun release() = lock.release()
+                })
+            }
         }
+        wakeLock = null
+
         runCatching {
             if (wifiLock?.isHeld == true) wifiLock?.release()
         }
+        wifiLock = null
     }
 
     private fun ensureNotificationChannel() {
