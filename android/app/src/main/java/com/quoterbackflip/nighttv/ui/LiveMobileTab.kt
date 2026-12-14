@@ -75,6 +75,9 @@ fun LiveMobileTab(
     var confirmRights by remember { mutableStateOf(false) }
     var formMessage by remember { mutableStateOf("") }
     val chatStore = remember(context) { ChatSettingsStore(context) }
+    val viewerStore = remember(context) { com.quoterbackflip.nighttv.live.ViewerStore(context) }
+    var wishes by remember { mutableStateOf(viewerStore.wishes()) }
+    LaunchedEffect(Unit) { while (true) { wishes = viewerStore.wishes(); delay(5_000) } }
     var chatSettings by remember { mutableStateOf(chatStore.load()) }
     val status by LiveStreamEngine.status.collectAsState()
     val active = status.isActive
@@ -256,13 +259,36 @@ fun LiveMobileTab(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
-                    "Im Sendebild steht oben rechts, welche drei Videos als Nächstes zur Wahl stehen. Zuschauer tippen 1, 2 oder 3 in den Chat; " +
-                        "das Video mit den meisten Stimmen läuft danach. Mit !skip von zwei Zuschauern wird der laufende Clip übersprungen. " +
+                    "Gesendet wird in Themenblöcken zu je 3 Videos. Beim letzten Video eines Blocks stehen oben rechts drei Themen zur Wahl – " +
+                        "Zuschauer tippen 1, 2 oder 3, das Gewinnerthema läuft als nächster Block. In der letzten Minute erscheint „Gleich im Programm“. " +
+                        "Chat-Befehle: !wunsch Thema (neues Thema wünschen – die App sucht Videos, du prüfst sie, danach laufen sie als Nächstes), " +
+                        "!top / !flop (in den ersten 90 s bewertet den vorigen Clip – beliebte laufen öfter), !skip (zwei Zuschauer überspringen den Clip). " +
                         "Der Begrüßungs-Bot zeigt höchstens alle 5 Minuten „Willkommen, Name!“ im Bild – für die Person, die zuletzt zum ersten Mal geschrieben hat. " +
                         "Der Chat wird nur gelesen, die App schreibt nichts hinein. Falls Kick den Kanalnamen blockiert, trag die Chatroom-ID (nur Ziffern) ein.",
                     fontSize = 11.sp,
                     color = Color(0xFF94A3B8)
                 )
+            }
+        }
+
+        // --- Wunschliste ---------------------------------------------------------------
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
+            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Wunschliste aus dem Chat (${wishes.size})", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                if (wishes.isEmpty()) {
+                    Text("Noch keine Wünsche. Zuschauer schreiben z. B. „!wunsch Dinosaurier“.", fontSize = 12.sp, color = Color(0xFF94A3B8))
+                }
+                wishes.forEach { wish ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${wish.topic} · von ${wish.user} (${wish.platform})", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { viewerStore.removeWish(wish.topic); wishes = viewerStore.wishes() }) { Text("Löschen") }
+                    }
+                }
+                Text("Die App sucht jede Minute den ältesten Wunsch. Treffer landen im Tab „Prüfen“ mit ★. Gibst du sie frei, kommen sie automatisch in die Sendeliste und laufen als Nächstes.", fontSize = 11.sp, color = Color(0xFF94A3B8))
             }
         }
 

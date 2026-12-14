@@ -22,16 +22,30 @@ object LiveOverlayRenderer {
     private const val MARGIN = 40f
 
     /** Stand der Zuschauer-Abstimmung für die Einblendung oben rechts. */
-    data class PollView(val titles: List<String>, val counts: List<Int>, val skipCount: Int, val skipNeeded: Int, val note: String = "")
+    data class PollView(val titles: List<String>, val counts: List<Int>, val skipCount: Int, val skipNeeded: Int, val note: String = "", val heading: String = "Was kommt als Nächstes?")
 
-    fun clipOverlay(title: String?, lowerThird: String?, poll: PollView? = null, greeting: String? = null): Bitmap {
+    fun clipOverlay(title: String?, lowerThird: String?, poll: PollView? = null, greeting: String? = null, banner: String? = null): Bitmap {
         val bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         if (!title.isNullOrBlank()) drawBox(canvas, title, 34f, top = MARGIN, fromBottom = false, maxLines = 2, bold = true, maxBoxWidth = if (poll != null) W - 2 * MARGIN - POLL_W - 20f else null)
         if (!lowerThird.isNullOrBlank()) drawBox(canvas, lowerThird, 22f, top = MARGIN, fromBottom = true, maxLines = 2, bold = false)
         if (poll != null && poll.titles.isNotEmpty()) drawPoll(canvas, poll)
         if (!greeting.isNullOrBlank()) drawGreeting(canvas, greeting)
+        if (!banner.isNullOrBlank()) drawBanner(canvas, banner)
         return bitmap
+    }
+
+    /** Hinweiszeile unten links über der Bauchbinde („Gleich im Programm …“, Wunsch, Bewertung). */
+    private fun drawBanner(canvas: Canvas, text: String) {
+        val pad = 12f
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 24f; typeface = Typeface.DEFAULT_BOLD }
+        val line = TextUtils.ellipsize(text, paint, 640f, TextUtils.TruncateAt.END).toString()
+        val width = paint.measureText(line) + 2 * pad
+        val bottom = H - MARGIN - 100f
+        val top = bottom - 24f - 2 * pad
+        canvas.drawRoundRect(RectF(MARGIN, top, MARGIN + width, bottom), 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(210, 200, 250, 114) })
+        paint.color = Color.rgb(13, 18, 32)
+        canvas.drawText(line, MARGIN + pad, bottom - pad - 4f, paint)
     }
 
     /** Begrüßung unten rechts, oberhalb der Bauchbinde. */
@@ -63,7 +77,7 @@ object LiveOverlayRenderer {
         val height = pad * 2 + 30f + poll.titles.size * rowH + 26f + (if (poll.note.isNotBlank()) 24f else 0f)
         canvas.drawRoundRect(RectF(left, MARGIN, left + POLL_W, MARGIN + height), 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(190, 0, 0, 0) })
         var y = MARGIN + pad + 22f
-        canvas.drawText("Was kommt als Nächstes?", left + pad, y, head)
+        canvas.drawText(poll.heading, left + pad, y, head)
         y += 10f
         val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(110, 200, 250, 114) }
         poll.titles.forEachIndexed { index, t ->

@@ -126,7 +126,9 @@ data class MediaItem(
     val blockedReason: String = "",
     val safeStreamNote: String = "",
     val contentReview: ContentReview = ContentReview(),
-    val rightsReview: RightsReview = RightsReview()
+    val rightsReview: RightsReview = RightsReview(),
+    /** Name der Person, deren Chat-Wunsch („!wunsch …“) zu diesem Video geführt hat. */
+    val wishBy: String = ""
 )
 
 data class DiscoveryHit(
@@ -150,7 +152,10 @@ data class DiscoveryHit(
     val isShortFilmExceptionEligible: Boolean = false,
     val discoveryOnly: Boolean = false,
     val safeStreamWarning: String = "",
-    val alreadyStagedOrRejected: Boolean = false
+    val alreadyStagedOrRejected: Boolean = false,
+    /** Suchbegriff, der zu diesem Treffer geführt hat – wird zum Thema des Videos. */
+    val searchTopic: String = "",
+    val wishBy: String = ""
 )
 
 data class SourceFetchOutcome(

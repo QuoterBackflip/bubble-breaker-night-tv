@@ -97,7 +97,7 @@ class AppDataStore(context: Context) {
         }) } })
         put("licenseId", licenseId); put("licenseName", licenseName); put("licenseUrl", licenseUrl)
         put("rightsEvidenceUrl", rightsEvidenceUrl); put("rightsHolder", rightsHolder); put("noDerivatives", noDerivatives)
-        put("blockedReason", blockedReason); put("safeStreamNote", safeStreamNote)
+        put("blockedReason", blockedReason); put("safeStreamNote", safeStreamNote); put("wishBy", wishBy)
         put("contentReview", JSONObject().apply {
             put("outcome", contentReview.outcome); put("fullVideoAndAudioReviewed", contentReview.fullVideoAndAudioReviewed)
             put("reviewedAt", contentReview.reviewedAt); put("notes", contentReview.notes)
@@ -132,7 +132,7 @@ class AppDataStore(context: Context) {
             selectedDirectSourceUrl = optString("selectedDirectSourceUrl"), directSources = sources,
             licenseId = optString("licenseId"), licenseName = optString("licenseName"), licenseUrl = optString("licenseUrl"),
             rightsEvidenceUrl = optString("rightsEvidenceUrl"), rightsHolder = optString("rightsHolder"),
-            noDerivatives = optBoolean("noDerivatives"), blockedReason = optString("blockedReason"), safeStreamNote = optString("safeStreamNote"),
+            noDerivatives = optBoolean("noDerivatives"), blockedReason = optString("blockedReason"), safeStreamNote = optString("safeStreamNote"), wishBy = optString("wishBy"),
             contentReview = ContentReview(
                 outcome = content.optString("outcome", "pending"),
                 fullVideoAndAudioReviewed = content.optBoolean("fullVideoAndAudioReviewed"),

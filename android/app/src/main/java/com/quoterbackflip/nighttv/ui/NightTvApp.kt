@@ -296,7 +296,7 @@ fun NightTvApp() {
                         !it.discoveryOnly && it.externalKey !in known && it.directMediaUrl.isNotBlank()
                     }.distinctBy { it.externalKey }
                     if (fresh.isNotEmpty()) {
-                        persistCatalog(catalog + fresh.map { candidateFromHit(it) })
+                        persistCatalog(catalog + fresh.map { candidateFromHit(it.copy(searchTopic = topic)) })
                         added += fresh.size
                     }
                     if (catalog.count { it.workflowArea == WorkflowArea.REVIEW } >= AUTO_REFILL_TARGET) break
@@ -308,6 +308,38 @@ fun NightTvApp() {
             delay(AUTO_REFILL_INTERVAL_MS)
         }
         if (!autoRefill) autoRefillInfo = ""
+    }
+
+    // ---- Zuschauerwünsche: „!wunsch Thema“ aus dem Chat wird sofort gesucht (unabhängig vom Auto-Vorrat) ----
+    val viewerStore = remember(context) { com.quoterbackflip.nighttv.live.ViewerStore(context) }
+    var wishInfo by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val wish = viewerStore.wishes().firstOrNull()
+            if (wish != null && searchJob == null && networkMonitor.isOnline()) {
+                wishInfo = "Suche Zuschauerwunsch „${wish.topic}“ von ${wish.user} …"
+                var added = 0
+                for (provider in activeProviders.toList()) {
+                    val outcome = kotlinx.coroutines.withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                        adapters.searchProvider(provider, wish.topic, limit = 6)
+                    } ?: continue
+                    val known = catalog.map { it.externalKey }.toSet() + rejectedKeys
+                    val fresh = outcome.hits.filter {
+                        !it.discoveryOnly && it.externalKey !in known && it.directMediaUrl.isNotBlank()
+                    }.distinctBy { it.externalKey }
+                    if (fresh.isNotEmpty()) {
+                        persistCatalog(catalog + fresh.map { candidateFromHit(it.copy(searchTopic = wish.topic, wishBy = wish.user)) })
+                        added += fresh.size
+                    }
+                    if (added >= 6) break
+                }
+                viewerStore.removeWish(wish.topic)
+                wishInfo = if (added > 0) "Wunsch „${wish.topic}“ (${wish.user}): $added Kandidaten im Tab Prüfen." else "Wunsch „${wish.topic}“ (${wish.user}): keine passenden Videos gefunden."
+                diagnosticsLogger.log("WISH_SEARCH", wish.topic, "user=${wish.user}, added=$added")
+                if (added > 0) statusMessage = wishInfo
+            }
+            delay(60_000L)
+        }
     }
 
     fun cancelSearch() {
@@ -357,7 +389,7 @@ fun NightTvApp() {
                 searchProgress += 1
                 result.hits.forEach { hit ->
                     if (collectedHits.none { it.externalKey == hit.externalKey }) {
-                        collectedHits.add(hit.copy(alreadyStagedOrRejected = hit.externalKey in existingKeys))
+                        collectedHits.add(hit.copy(alreadyStagedOrRejected = hit.externalKey in existingKeys, searchTopic = chosenQuery))
                     }
                 }
                 sourceOutcomes = outcomes.toList()
@@ -643,7 +675,10 @@ fun NightTvApp() {
                         onFocusItem = { id -> expandedReviewId = id },
                         activePreviewId = activePreviewId,
                         onTogglePreview = { id -> activePreviewId = if (activePreviewId == id) null else id },
-                        onSaveApproval = { updated ->
+                        onSaveApproval = { approvedItem ->
+                            // Zuschauerwunsch: nach vollständiger Freigabe automatisch in die Sendeliste – läuft dann als Nächstes.
+                            val asSend = approvedItem.copy(workflowArea = WorkflowArea.SEND_LIST)
+                            val updated = if (approvedItem.wishBy.isNotBlank() && approvedItem.status == ApprovalStatus.APPROVED && RightsGate.canPlay(asSend)) asSend else approvedItem
                             persistCatalog(catalog.map { if (it.id == updated.id) updated else it })
                             statusMessage = if (updated.status == ApprovalStatus.APPROVED) {
                                 "Prüfung freigegeben: ${updated.title}. Jetzt optional zur Sendeliste hinzufügen."
@@ -659,6 +694,10 @@ fun NightTvApp() {
                             } else {
                                 statusMessage = "Sendeliste blockiert: Rechte-/Inhaltsprüfung nicht vollständig."
                             }
+                        },
+                        onSetTopic = { item, topic ->
+                            persistCatalog(catalog.map { if (it.id == item.id) it.copy(genre = com.quoterbackflip.nighttv.live.ProgramPlanner.normalizeTopic(topic)) else it })
+                            statusMessage = "Thema gesetzt: ${com.quoterbackflip.nighttv.live.ProgramPlanner.normalizeTopic(topic)}"
                         },
                         onDelete = { item ->
                             persistRejected(rejectedKeys + item.externalKey)
@@ -996,6 +1035,7 @@ private fun ReviewMobileTab(
     activePreviewId: String?,
     onTogglePreview: (String) -> Unit,
     onSaveApproval: (MediaItem) -> Unit,
+    onSetTopic: (MediaItem, String) -> Unit,
     onAddToSendList: (MediaItem) -> Unit,
     onDelete: (MediaItem) -> Unit
 ) {
@@ -1124,8 +1164,11 @@ private fun ReviewMobileTab(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(item.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            if (item.wishBy.isNotBlank()) {
+                                Text("★ Zuschauerwunsch von ${item.wishBy} – nach Freigabe sofort in der Sendeliste", fontSize = 12.sp, color = Color(0xFFC8FA72))
+                            }
                             Text(
-                                text = "${item.source} · ${item.durationSeconds / 60} Min. · " +
+                                text = "Thema: ${com.quoterbackflip.nighttv.live.ProgramPlanner.normalizeTopic(item.genre)} · ${item.source} · ${item.durationSeconds / 60} Min. · " +
                                     if (item.status == ApprovalStatus.APPROVED) "Freigegeben" else "Gesperrt",
                                 fontSize = 12.sp,
                                 color = if (item.status == ApprovalStatus.APPROVED) Color(0xFF34D399) else Color(0xFFFBBF24)
@@ -1156,6 +1199,17 @@ private fun ReviewMobileTab(
                             }
                         }
                     } else {
+                        var topicInput by remember(item.id) { mutableStateOf(item.genre) }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                            OutlinedTextField(
+                                value = topicInput,
+                                onValueChange = { topicInput = it.take(40) },
+                                label = { Text("Thema") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(onClick = { onSetTopic(item, topicInput) }, modifier = Modifier.heightIn(min = 44.dp)) { Text("Setzen", maxLines = 1) }
+                        }
                         if (item.safeStreamNote.isNotBlank()) {
                             Text(
                                 text = item.safeStreamNote,
@@ -1583,6 +1637,8 @@ private fun BroadcastMobileTab(
 
 @Composable
 private fun SendListRow(item: MediaItem, isPlaying: Boolean, onSelect: () -> Unit, onRemove: () -> Unit) {
+    val context = LocalContext.current
+    val score = remember(item.id) { com.quoterbackflip.nighttv.live.ViewerStore(context).itemScores()[item.id] ?: 0 }
     Card(
         colors = CardDefaults.cardColors(containerColor = if (isPlaying) Color(0xFF1B2438) else Color(0xFF131926)),
         border = BorderStroke(1.dp, if (isPlaying) Color(0xFFF59E0B) else Color(0x22FFFFFF)),
@@ -1595,7 +1651,14 @@ private fun SendListRow(item: MediaItem, isPlaying: Boolean, onSelect: () -> Uni
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(item.title, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text("${item.source} · ${item.durationSeconds / 60} Min.", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                Text(
+                    "${com.quoterbackflip.nighttv.live.ProgramPlanner.normalizeTopic(item.genre)} · ${item.source} · ${item.durationSeconds / 60} Min." +
+                        if (score != 0) " · Chat ${if (score > 0) "+" else ""}$score" else "",
+                    fontSize = 11.sp, color = Color(0xFF94A3B8)
+                )
+                if (score <= com.quoterbackflip.nighttv.live.ViewerStore.FLOP_HINT_SCORE) {
+                    Text("Der Chat mag das nicht – rausnehmen?", fontSize = 11.sp, color = Color(0xFFFCA5A5))
+                }
             }
             OutlinedButton(onClick = onRemove, modifier = Modifier.heightIn(min = 40.dp)) {
                 Text("Raus", maxLines = 1)
@@ -1744,6 +1807,8 @@ internal fun candidateFromHit(hit: DiscoveryHit): MediaItem = MediaItem(
     title = hit.title,
     provider = hit.provider,
     source = hit.sourceLabel,
+    genre = if (hit.searchTopic.isBlank()) "" else com.quoterbackflip.nighttv.live.ProgramPlanner.normalizeTopic(hit.searchTopic),
+    wishBy = hit.wishBy,
     videoType = hit.videoType,
     status = ApprovalStatus.CANDIDATE,
     workflowArea = WorkflowArea.REVIEW,

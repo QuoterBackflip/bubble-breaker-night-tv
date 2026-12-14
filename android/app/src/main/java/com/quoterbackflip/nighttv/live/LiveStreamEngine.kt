@@ -100,6 +100,25 @@ object LiveStreamEngine {
     private var greeter: ChatGreeter? = null
     private var greetingName: String? = null
 
+    // Themenblöcke, Wünsche, Beliebtheit
+    private var viewerStore: ViewerStore? = null
+    private var blockTopic = ""
+    private val playedInBlock = mutableSetOf<String>()
+    private val recentIds = ArrayDeque<String>()
+    private var isLastOfBlock = false
+    private var plannedTopic: String? = null
+    private var upNextText: String? = null
+    private var wishNote: String? = null
+    private var wishNoteUntil = 0L
+    private val lastWishAt = mutableMapOf<String, Long>()
+    private var rating: RatingRound? = null
+
+    /** Bewertung des gerade beendeten Clips während der ersten 90 s des nächsten. */
+    private class RatingRound(val itemId: String, val topic: String, val title: String, val endsAt: Long) {
+        val votes = mutableMapOf<String, Int>()
+        val sum: Int get() = votes.values.sum()
+    }
+
     fun start(
         context: Context,
         settings: LiveSettings,
@@ -155,7 +174,10 @@ object LiveStreamEngine {
             pollEnabled = chatSettings.pollEnabled
             greeter = if (chatSettings.greetEnabled) ChatGreeter(ignoredNames = setOf(chatSettings.twitchChannel, chatSettings.kickChannel)) else null
             greetingName = null
-            if (greeter != null) scheduleGreetingCheck(token)
+            viewerStore = ViewerStore(context.applicationContext)
+            blockTopic = ""; playedInBlock.clear(); recentIds.clear(); plannedTopic = null
+            upNextText = null; wishNote = null; rating = null; lastWishAt.clear()
+            scheduleTick(token)
             if (pollEnabled || greeter != null) {
                 chat = ChatBridge(
                     onMessage = { platform, user, text -> if (token == generation) onChatMessage(platform, user, text) },
@@ -244,51 +266,100 @@ object LiveStreamEngine {
         val exo = player ?: return
         main.removeCallbacksAndMessages(OVERLAY_TOKEN)
         refreshPending = false
-        inClip = false
-        val approved = loadApproved(context)
-        val chosen = poll?.winner()?.takeIf { winner -> approved.any { it.id == winner.id } }
-        poll = null
-        if (chosen != null) {
-            order = listOf(chosen.id) + order.filter { it != chosen.id }
-            appendLog("Zuschauer haben gewählt: ${chosen.title}")
+        val store = viewerStore ?: ViewerStore(context).also { viewerStore = it }
+        // Der gerade beendete Clip wird jetzt vom Chat bewertet.
+        finishRating()
+        val previous = currentId
+        if (inClip && previous != null && clipTitle != null) {
+            rating = RatingRound(previous, lastTopic, clipTitle.orEmpty(), System.currentTimeMillis() + RATING_MS)
         }
-        val (nextId, rest) = LivePolicy.nextOrder(order, approved.map { it.id }, currentId, shuffle) { Random.nextInt(it) }
-        order = rest
-        val item = approved.firstOrNull { it.id == nextId }
+        inClip = false
+        upNextText = null
+
+        val approved = loadApproved(context)
+        val clips = approved.map { ProgramPlanner.Clip(it.id, it.genre, it.wishBy) }
+        val scores = store.itemScores()
+        val votedTopic = poll?.winner()?.title
+        poll = null
+        var item: MediaItem? = null
+
+        // 1) Freigegebener Zuschauerwunsch geht vor.
+        ProgramPlanner.nextWish(clips, store.airedWishIds())?.let { wish ->
+            item = approved.firstOrNull { it.id == wish.id }
+            store.markWishAired(wish.id)
+            startBlock(ProgramPlanner.normalizeTopic(wish.topic), "Zuschauerwunsch von ${wish.wishBy}")
+            setWishNote("Wunsch von ${wish.wishBy}: ${ProgramPlanner.normalizeTopic(wish.topic)}")
+        }
+        // 2) Laufenden Themenblock fortsetzen (bis zu 3 Videos).
+        if (item == null && blockTopic.isNotBlank() && playedInBlock.size < ProgramPlanner.BLOCK_SIZE) {
+            item = ProgramPlanner.pickInTopic(clips, blockTopic, playedInBlock, recentIds.toList(), scores) { Random.nextInt(it) }
+                ?.let { pick -> approved.firstOrNull { it.id == pick.id } }
+        }
+        // 3) Neuer Block: Chat-Wahl, sonst vorgeplantes oder zufälliges Thema.
         if (item == null) {
+            val topic = votedTopic
+                ?: plannedTopic
+                ?: ProgramPlanner.topicOptions(clips, blockTopic, store.topicScores(), { Random.nextInt(it) }, max = 1).firstOrNull()
+                ?: clips.randomOrNull()?.topic
+            if (topic != null) {
+                startBlock(ProgramPlanner.normalizeTopic(topic), if (votedTopic != null) "vom Chat gewählt" else "Zufall")
+                item = ProgramPlanner.pickInTopic(clips, blockTopic, playedInBlock, recentIds.toList(), scores) { Random.nextInt(it) }
+                    ?.let { pick -> approved.firstOrNull { it.id == pick.id } }
+            }
+        }
+        plannedTopic = null
+        // 4) Notfall: alte Reihenfolge über die ganze Sendeliste.
+        if (item == null) {
+            val (nextId, rest) = LivePolicy.nextOrder(order, approved.map { it.id }, currentId, shuffle) { Random.nextInt(it) }
+            order = rest
+            item = approved.firstOrNull { it.id == nextId }
+        }
+        val chosen = item
+        if (chosen == null) {
             finish(LivePhase.ERROR, "Keine freigegebenen Videos mehr auf der Sendeliste. Live-Sendung beendet.")
             return
         }
-        val url = RightsGate.resolvePlayableStreamUrl(item)
+        playedInBlock += chosen.id
+        recentIds.addLast(chosen.id)
+        while (recentIds.size > 12) recentIds.removeFirst()
+
+        val url = RightsGate.resolvePlayableStreamUrl(chosen)
         if (url.isBlank()) {
-            currentId = item.id
+            currentId = chosen.id
             failuresInRow += 1
-            appendLog("„${item.title}“ hat keine abspielbare Quelle – übersprungen.")
+            appendLog("„${chosen.title}“ hat keine abspielbare Quelle – übersprungen.")
             if (failuresInRow >= LivePolicy.MAX_FAILURES_IN_ROW) finish(LivePhase.ERROR, "Keine abspielbaren Quellen gefunden. Live-Sendung beendet.")
             else main.post { playNext() }
             return
         }
-        currentId = item.id
-        val topic = item.genre.ifBlank { item.videoType.ifBlank { "Freigegebenes Programm" } }
-        val withBumper = bumperEnabled && lastTopic.isNotBlank() && lastTopic != topic
+        currentId = chosen.id
+        val topic = ProgramPlanner.normalizeTopic(chosen.genre)
+        val withBumper = bumperEnabled && lastTopic.isNotBlank() && !ProgramPlanner.sameTopic(lastTopic, topic)
         val previousTopic = lastTopic
         lastTopic = topic
-        _status.value = _status.value.copy(currentTitle = item.title)
-        appendLog("Sende: ${item.title}")
+        _status.value = _status.value.copy(currentTitle = chosen.title)
+        appendLog("Sende: ${chosen.title} [$topic ${playedInBlock.size}/${ProgramPlanner.BLOCK_SIZE}]")
 
         exo.setMediaItem(ExoMediaItem.fromUri(url))
         exo.prepare()
         if (withBumper) {
             exo.playWhenReady = false
             showOverlay(LiveOverlayRenderer.bumper(previousTopic, topic))
-            main.postAtTime({ startClip(item) }, OVERLAY_TOKEN, android.os.SystemClock.uptimeMillis() + LivePolicy.BUMPER_MS)
+            main.postAtTime({ startClip(chosen) }, OVERLAY_TOKEN, android.os.SystemClock.uptimeMillis() + LivePolicy.BUMPER_MS)
         } else {
-            startClip(item)
+            startClip(chosen)
         }
+    }
+
+    private fun startBlock(topic: String, reason: String) {
+        blockTopic = topic
+        playedInBlock.clear()
+        appendLog("Neuer Themenblock: $topic ($reason)")
     }
 
     private fun startClip(item: MediaItem) {
         if (!_status.value.isActive) return
+        val context = appContext ?: return
         val lowerThird = if (lowerThirdEnabled) LivePolicy.lowerThirdText(
             title = item.title,
             source = item.source,
@@ -300,37 +371,71 @@ object LiveStreamEngine {
         inClip = true
         titleVisible = true
         pollNote = ""
-        poll = if (pollEnabled) newPoll(item.id) else null
+
+        // Letztes Video des Blocks? Dann stimmt der Chat über das nächste Thema ab.
+        val clips = loadApproved(context).map { ProgramPlanner.Clip(it.id, it.genre, it.wishBy) }
+        isLastOfBlock = playedInBlock.size >= ProgramPlanner.BLOCK_SIZE ||
+            ProgramPlanner.remainingInTopic(clips, blockTopic, playedInBlock) == 0
+        val options = if (isLastOfBlock) {
+            ProgramPlanner.topicOptions(clips, blockTopic, viewerStore?.topicScores().orEmpty(), { Random.nextInt(it) })
+        } else emptyList()
+        plannedTopic = options.firstOrNull()
+        // Auch ohne Themenwahl gibt es eine „Runde“, damit !skip funktioniert.
+        poll = if (pollEnabled) ChatPoll(if (options.size >= 2) options.map { ChatPoll.Option(it, it) } else emptyList()) else null
+        if (isLastOfBlock && options.size >= 2) appendLog("Themenwahl gestartet: ${options.joinToString(" / ")}")
+
         renderClipOverlay()
         main.postAtTime({ titleVisible = false; renderClipOverlay() }, OVERLAY_TOKEN, android.os.SystemClock.uptimeMillis() + LivePolicy.TITLE_MS)
         player?.playWhenReady = true
     }
 
-    /** Wahl zwischen den nächsten Videos der Sendereihenfolge (mind. 2, sonst keine Abstimmung). */
-    private fun newPoll(currentItemId: String): ChatPoll? {
-        val context = appContext ?: return null
-        val approved = loadApproved(context)
-        val titles = approved.associate { it.id to it.title }
-        val upcoming = order + approved.map { it.id }.shuffled()
-        val options = ChatPoll.optionsFrom(upcoming, titles, currentItemId)
-        return if (options.size >= 2) ChatPoll(options) else null
+    private fun bannerText(): String? {
+        upNextText?.let { return it }
+        if (wishNote != null && System.currentTimeMillis() < wishNoteUntil) return wishNote
+        rating?.let { return "Wie war „${it.title.take(40)}“? Schreib !top oder !flop" }
+        return null
     }
 
     private fun renderClipOverlay() {
         if (!_status.value.isActive || !inClip) return
-        val p = poll
-        val view = p?.let { LiveOverlayRenderer.PollView(it.options.map { o -> o.title }, it.counts, it.skipCount, it.neededSkips, pollNote) }
-        showOverlay(LiveOverlayRenderer.clipOverlay(if (titleVisible) clipTitle else null, clipLowerThird, view, greetingName))
+        val p = poll?.takeIf { it.options.isNotEmpty() }
+        val view = p?.let { LiveOverlayRenderer.PollView(it.options.map { o -> o.title }, it.counts, it.skipCount, it.neededSkips, pollNote, heading = "Nächstes Thema?") }
+        showOverlay(LiveOverlayRenderer.clipOverlay(if (titleVisible) clipTitle else null, clipLowerThird, view, greetingName, bannerText()))
+        val all = poll
         _status.value = _status.value.copy(
-            pollLine = if (p == null) "" else p.options.mapIndexed { i, o -> "${i + 1}: ${p.counts[i]}× ${o.title.take(30)}" }.joinToString(" · ") + " · skip ${p.skipCount}/${p.neededSkips}"
+            pollLine = buildString {
+                append("Block „$blockTopic“ ${playedInBlock.size}/${ProgramPlanner.BLOCK_SIZE}")
+                if (p != null) append(" · Wahl: " + p.options.mapIndexed { i, o -> "${i + 1} ${o.title} (${p.counts[i]})" }.joinToString(", "))
+                if (all != null) append(" · skip ${all.skipCount}/${all.neededSkips}")
+                rating?.let { append(" · Bewertung ${if (it.sum >= 0) "+" else ""}${it.sum}") }
+            }
         )
     }
 
     private fun onChatMessage(platform: String, user: String, text: String) {
         if (!_status.value.isActive) return
         if (greeter?.onChatter(platform, user) == true) appendLog("Neu im Chat: $user ($platform)")
+        val key = "$platform:${user.lowercase()}"
+        val lower = text.trim().lowercase()
+
+        // Bewertung des letzten Clips
+        rating?.let { round ->
+            val vote = when (lower) { "!top", "👍", "+1" -> 1; "!flop", "👎", "-1" -> -1; else -> 0 }
+            if (vote != 0) { round.votes[key] = vote; scheduleOverlayRefresh(); return }
+        }
+        // Themenwunsch
+        ViewerStore.parseWish(text)?.let { topic ->
+            val now = System.currentTimeMillis()
+            if (now - (lastWishAt[key] ?: 0L) < WISH_COOLDOWN_MS) return
+            lastWishAt[key] = now
+            val added = viewerStore?.addWish(TopicWish(topic, user, platform, now)) == true
+            setWishNote(if (added) "Wunsch notiert: $topic (von $user)" else "„$topic“ steht schon auf der Wunschliste")
+            if (added) appendLog("Wunsch von $user: $topic")
+            scheduleOverlayRefresh()
+            return
+        }
         val p = poll ?: return
-        when (val result = p.handle("$platform:$user", text)) {
+        when (val result = p.handle(key, text)) {
             is ChatPoll.Result.Voted -> {
                 pollNote = "$user stimmt für ${result.optionIndex + 1}"
                 scheduleOverlayRefresh()
@@ -347,21 +452,55 @@ object LiveStreamEngine {
         }
     }
 
-    /** Prüft alle 15 s, ob ein neuer Zuschauer begrüßt werden soll (höchstens alle 5 Minuten). */
-    private fun scheduleGreetingCheck(token: Int) {
+    private fun setWishNote(text: String) {
+        wishNote = text
+        wishNoteUntil = System.currentTimeMillis() + 10_000
+    }
+
+    private fun finishRating() {
+        val round = rating ?: return
+        rating = null
+        if (round.votes.isEmpty()) return
+        viewerStore?.addScore(round.itemId, round.topic, round.sum.coerceIn(-3, 3))
+        appendLog("Bewertung „${round.title}“: ${if (round.sum >= 0) "+" else ""}${round.sum} (${round.votes.size} Stimmen)")
+    }
+
+    /**
+     * Läuft alle 5 s: Bewertungsrunde beenden, „Gleich im Programm“ in der letzten Minute
+     * des Blocks einblenden, Wunsch-Hinweis ausblenden, Begrüßung (höchstens alle 5 Minuten).
+     */
+    private fun scheduleTick(token: Int) {
         main.postDelayed({
             if (token != generation || !_status.value.isActive) return@postDelayed
-            val name = if (inClip && greetingName == null) greeter?.due(System.currentTimeMillis()) else null
+            val now = System.currentTimeMillis()
+            var dirty = false
+            rating?.let { if (now >= it.endsAt) { finishRating(); dirty = true } }
+            if (wishNote != null && now >= wishNoteUntil) { wishNote = null; dirty = true }
+
+            val exo = player
+            if (inClip && exo != null) {
+                val remaining = exo.duration - exo.currentPosition
+                val nextText = if (exo.duration > 0 && remaining in 0..UP_NEXT_MS) {
+                    if (isLastOfBlock) {
+                        val next = poll?.winner()?.title ?: plannedTopic
+                        next?.let { "Gleich im Programm: Thema „$it“" }
+                    } else "Gleich: mehr zum Thema „$blockTopic“"
+                } else null
+                if (nextText != upNextText) { upNextText = nextText; dirty = true }
+            }
+
+            val name = if (inClip && greetingName == null) greeter?.due(now) else null
             if (name != null) {
                 greetingName = name
                 appendLog("Begrüßt: $name")
-                renderClipOverlay()
+                dirty = true
                 main.postDelayed({
                     if (token == generation) { greetingName = null; renderClipOverlay() }
                 }, GREETING_SHOW_MS)
             }
-            scheduleGreetingCheck(token)
-        }, 15_000)
+            if (dirty) renderClipOverlay()
+            scheduleTick(token)
+        }, 5_000)
     }
 
     /** Höchstens zweimal pro Sekunde neu zeichnen, auch wenn viele gleichzeitig abstimmen. */
@@ -438,6 +577,8 @@ object LiveStreamEngine {
         greeter = null
         greetingName = null
         inClip = false
+        finishRating()
+        upNextText = null; wishNote = null
         val multi = stream
         stream = null
         overlay = null
@@ -465,4 +606,7 @@ object LiveStreamEngine {
 
     private val OVERLAY_TOKEN = Any()
     private const val GREETING_SHOW_MS = 10_000L
+    private const val RATING_MS = 90_000L
+    private const val UP_NEXT_MS = 60_000L
+    private const val WISH_COOLDOWN_MS = 10 * 60_000L
 }
