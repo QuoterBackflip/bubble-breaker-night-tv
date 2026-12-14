@@ -1450,84 +1450,96 @@ private fun BroadcastMobileTab(
             }
         }
 
-        Column {
-            Text(activeItem.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-            Text(
-                text = "${activeItem.source} · Clip ${safeIndex + 1} von ${playlist.size} · Kein automatischer Twitch-/Kick-Start",
-                fontSize = 12.sp,
-                color = Color(0xFF94A3B8)
-            )
-        }
-
-        Column(
+        // Player bleibt oben stehen; Steuerung und Sendeliste scrollen darunter gemeinsam,
+        // damit die Liste den ganzen restlichen Platz nutzt statt nur eine Zeile.
+        LazyColumn(
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedButton(
-                    onClick = { onSelectIndex((safeIndex - 1 + playlist.size) % playlist.size) },
-                    modifier = Modifier.heightIn(min = 48.dp)
+            item {
+                Column {
+                    Text(activeItem.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text(
+                        text = "${activeItem.source} · Clip ${safeIndex + 1} von ${playlist.size} · Kein automatischer Twitch-/Kick-Start",
+                        fontSize = 12.sp,
+                        color = Color(0xFF94A3B8)
+                    )
+            }
+            }
+            item {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.SkipPrevious, contentDescription = "Vorheriges")
-                }
-                OutlinedButton(
-                    onClick = {
-                        onSelectIndex(
-                            if (shuffleEnabled && playlist.size > 1) {
-                                (playlist.indices - safeIndex).random()
-                            } else {
-                                (safeIndex + 1) % playlist.size
-                            }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSelectIndex((safeIndex - 1 + playlist.size) % playlist.size) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.SkipPrevious, contentDescription = "Vorheriges")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onSelectIndex(
+                                    if (shuffleEnabled && playlist.size > 1) {
+                                        (playlist.indices - safeIndex).random()
+                                    } else {
+                                        (safeIndex + 1) % playlist.size
+                                    }
+                                )
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.SkipNext, contentDescription = "Nächstes")
+                        }
+                        FilterChip(
+                            selected = shuffleEnabled,
+                            onClick = onToggleShuffle,
+                            leadingIcon = { Icon(Icons.Default.Shuffle, contentDescription = null) },
+                            label = { Text("Shuffle", maxLines = 1) },
+                            modifier = Modifier.heightIn(min = 48.dp)
                         )
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    }
+                    Button(
+                        onClick = onEnterCleanFeed,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Cast, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Vollbild Clean-Feed", maxLines = 1)
+                    }
+            }
+            }
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.SkipNext, contentDescription = "Nächstes")
-                }
-                FilterChip(
-                    selected = shuffleEnabled,
-                    onClick = onToggleShuffle,
-                    leadingIcon = { Icon(Icons.Default.Shuffle, contentDescription = null) },
-                    label = { Text("Shuffle", maxLines = 1) },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                )
+                    Text("Titel-/Lizenz-Bauchbinde im Vollbild", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                    Switch(checked = showLowerThirdOverlay, onCheckedChange = { onToggleLowerThird() })
             }
-            Button(
-                onClick = onEnterCleanFeed,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-            ) {
-                Icon(Icons.Default.Cast, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Vollbild Clean-Feed", maxLines = 1)
             }
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Titel-/Lizenz-Bauchbinde im Vollbild", fontSize = 12.sp, color = Color(0xFFCBD5E1))
-            Switch(checked = showLowerThirdOverlay, onCheckedChange = { onToggleLowerThird() })
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Themen-Bumper zwischen Videos (6s)", fontSize = 12.sp, color = Color(0xFFCBD5E1))
-            Switch(checked = bumperEnabled, onCheckedChange = { onToggleBumper() })
-        }
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Themen-Bumper zwischen Videos (6s)", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                    Switch(checked = bumperEnabled, onCheckedChange = { onToggleBumper() })
+            }
+            }
+            item {
+                Text("Sendeliste · ${playlist.size} Videos", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+            }
             items(playlist, key = { it.id }) { item ->
                 val isPlaying = item.id == activeItem.id
                 Card(
@@ -1548,8 +1560,8 @@ private fun BroadcastMobileTab(
                         modifier = Modifier.padding(12.dp).fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(item.title, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text("${item.source} · ${item.durationSeconds / 60} Min.", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                            Text(item.title, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("${item.source} · ${item.durationSeconds / 60} Min.", fontSize = 11.sp, color = Color(0xFF94A3B8), maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = { onRemoveFromSendList(item) },
