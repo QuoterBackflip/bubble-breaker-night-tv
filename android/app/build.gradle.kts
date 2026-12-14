@@ -54,6 +54,11 @@ dependencies {
     // Native Android video playback (Media3 / ExoPlayer)
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
+    // Letterbox auf 1280×720 für das Live-Sendebild
+    implementation("androidx.media3:media3-effect:1.4.1")
+    // RTMP/RTMPS-Live-Streaming (Twitch, Kick). 2.6.1 ist die letzte Version mit Kotlin 2.1,
+    // die der Kotlin-2.0-Compiler dieses Projekts noch lesen kann.
+    implementation("com.github.pedroSG94.RootEncoder:library:2.6.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")

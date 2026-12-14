@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -504,6 +505,12 @@ fun NightTvApp() {
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                         label = { Text("Quellen", maxLines = 1) }
                     )
+                    NavigationBarItem(
+                        selected = selectedTab == 4,
+                        onClick = { selectedTab = 4 },
+                        icon = { Icon(Icons.Default.LiveTv, contentDescription = null) },
+                        label = { Text("Live", maxLines = 1) }
+                    )
                 }
             }
         ) { innerPadding ->
@@ -659,6 +666,13 @@ fun NightTvApp() {
                             NightPlaybackService.stop(context)
                             broadcastIndex = 0
                         }
+                    )
+
+                    4 -> LiveMobileTab(
+                        approvedCount = sendPlaylist.size,
+                        shuffleEnabled = shuffleEnabled,
+                        showLowerThird = showLowerThirdOverlay,
+                        bumperEnabled = bumperEnabled
                     )
 
                     else -> SourcesStatusMobileTab(

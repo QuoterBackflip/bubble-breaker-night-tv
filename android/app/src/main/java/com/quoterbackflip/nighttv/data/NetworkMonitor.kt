@@ -43,13 +43,15 @@ class NetworkMonitor(context: Context) {
             }
         }
 
-        return runCatching {
+        return runCatching<() -> Unit> {
             manager.registerDefaultNetworkCallback(callback)
             dispatch(isOnline())
-            { runCatching { manager.unregisterNetworkCallback(callback) } }
+            val unsubscribe: () -> Unit = { runCatching { manager.unregisterNetworkCallback(callback) } }
+            unsubscribe
         }.getOrElse {
             dispatch(isOnline())
-            {}
+            val noop: () -> Unit = {}
+            noop
         }
     }
 }

@@ -16,7 +16,17 @@ Prelinger wird als eigene Quelle geführt und nur innerhalb der IA-Sammlung `pre
 
 Suchtreffer werden höchstens als gesperrte Prüfkandidaten übernommen. Es gibt keine automatische Sendelisten-Aufnahme oder Freigabe. Der Rechte-/Lizenzlink ist optional und dient der Dokumentation; ein fehlender Link blockiert die Bestätigung nicht. Stattdessen muss der Nutzer ausdrücklich bestätigen, dass genau dieses Video samt Urheber-, Musik- und Drittmaterialrechten auf Twitch und Kick genutzt werden darf. Die Anwendung kennzeichnet Freigaben ohne Link als Nutzerbestätigung und behauptet keinen verlinkten Rechtebeleg. Nichtkommerzielle Lizenzen (NC) sind für den Sendebetrieb ausgeschlossen. Bei ND-Material darf keine abgeleitete oder bearbeitete Fassung verbreitet werden; Attribution und weitere Lizenzbedingungen müssen eingehalten sein. Eine erkannte CC-Lizenz oder Public-Domain-Metadaten allein sind keine Freigabe. Kommerzielle Plattformnutzung, Bearbeitungsrechte, Musik und Drittmaterial werden separat geprüft.
 
-Freigegebene Medien werden erst nach zusätzlicher ausdrücklicher Aktion zur Sendeliste hinzugefügt. Shuffle, Broadcast-Steuerung und Audiopfad bleiben davon getrennt. Diese Anwendung startet keinen öffentlichen Twitch- oder Kick-Stream.
+Freigegebene Medien werden erst nach zusätzlicher ausdrücklicher Aktion zur Sendeliste hinzugefügt. Shuffle, Broadcast-Steuerung und Audiopfad bleiben davon getrennt. Ein öffentlicher Twitch- oder Kick-Stream startet nie automatisch, sondern nur über „Live gehen“ (siehe unten).
+
+## Live senden (Twitch & Kick)
+
+Im Bereich **9 · Live senden** werden Server-Adresse und Streamschlüssel für Twitch und/oder Kick hinterlegt. Die Schlüssel liegen nur lokal in `data/live-settings.json` (Dateirechte 600) und werden in der Oberfläche und im Sendeprotokoll nur maskiert angezeigt.
+
+Gesendet wird ausschließlich das **Sendebild**: die freigegebene Sendeliste in 1280×720 mit Titel-Einblendung, Bauchbinde (Titel, Quelle, Urheber, Lizenz, Attribution) und Themenwechsel-Bumper, so wie unter „Broadcast-Ansicht“ eingestellt. Es gibt keine Bildschirmaufnahme und keine Prüfvorschau im Stream. Vor jedem Clip wird erneut geprüft, ob er noch auf der Sendeliste steht und `canPlay` erfüllt. „Live gehen“ verlangt zusätzlich eine ausdrückliche Bestätigung der Senderechte.
+
+Technik: Der lokale Server rendert jeden Clip per ffmpeg in Echtzeit und leitet den Strom ohne erneute Kodierung an alle aktiven Ziele weiter (RTMP/RTMPS). Fällt ein Ziel aus, läuft das andere weiter. Voraussetzung ist ein installiertes **ffmpeg** (macOS: `brew install ffmpeg`, alternativ Pfad über `FFMPEG_PATH`). Live-Aktionen nehmen nur JSON-Anfragen vom eigenen Ursprung an, damit fremde Webseiten keinen Stream starten können.
+
+Grenzen: Zwischen zwei Clips entsteht eine kurze Ladepause, während ffmpeg die nächste Quelle öffnet. Bei Twitch und Kick gleichzeitig verdoppelt sich die Upload-Bandbreite (Standard 3.000 kbit/s Video + 160 kbit/s Audio je Ziel). Ob gleichzeitiges Senden auf beiden Plattformen erlaubt ist, regeln deren aktuelle Nutzungsbedingungen.
 
 ## EUscreen und Open Images
 

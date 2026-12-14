@@ -27,7 +27,9 @@ Stand: 10. Dezember 2026
 - **Europeana API-Schlüssel**: Europeana ist ohne gesetztes `EUROPEANA_API_KEY` in der Server-Umgebung deaktiviert.
 - **Open Images & Kick-Chat**: Open Images (`open-images.mjs`) und der Kick-Chat-Poll sind nur als vorbereitete Schnittstellen hinterlegt und bleiben standardmäßig deaktiviert/inaktiv.
 - **Untertitel & Übersetzung**: Es werden nur vorhandene englische `.srt`/`.vtt`-Spuren aus Internet-Archive-Metadaten geladen; automatische Audio-Transkription/Übersetzung ist nicht aktiviert.
-- **Rechte-Invarianten**: Keine automatische Freigabe, kein automatischer Sendelisten-Beitritt, kein NC-Material, kein öffentlicher Stream, kein Deployment.
+- **Rechte-Invarianten**: Keine automatische Freigabe, kein automatischer Sendelisten-Beitritt, kein NC-Material, kein Deployment. Ein öffentlicher Stream startet nur über „Live gehen“ mit eigenem Streamschlüssel und Rechtebestätigung.
+
+- **Live senden (Web)**: Mit echtem ffmpeg und einem lokalen RTMP-Empfänger getestet, noch nicht gegen die echten Ingest-Server von Twitch und Kick. Zwischen Clips gibt es eine kurze Ladepause; Konto-Verknüpfung per OAuth ist noch nicht eingebaut (nur Streamschlüssel).
 
 ## Ungeprüft (Lokale Container-Umgebung)
 

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { searchInternetArchive, isSafeInternetArchiveMediaUrl, isSafeInternetArchiveCaptionUrl, internetArchiveLimits } from "../src/internet-archive.mjs";
+import { searchInternetArchive, isSafeInternetArchiveMediaUrl, isSafeInternetArchiveCaptionUrl, internetArchiveLimits, parseArchiveLength } from "../src/internet-archive.mjs";
 import { canPlay, buildQueue } from "../src/stream-logic.mjs";
 import { toWebVtt } from "../src/subtitles.mjs";
 
@@ -219,4 +219,28 @@ test("Open Source Movies and FedFlix sub-sources scope to their IA collections a
   assert.equal(fedRecords[0].provider, "fedflix");
   assert.equal(fedRecords[0].pageId, "fedflix:fedflix-pd-film");
   assert.equal(fedRecords[0].sourceCollection, "FedFlix / NARA");
+});
+
+test("IA length accepts seconds and HH:MM:SS notation", () => {
+  assert.equal(parseArchiveLength("1340.5"), 1340.5);
+  assert.equal(parseArchiveLength("01:02:03"), 3723);
+  assert.equal(parseArchiveLength("25:00"), 1500);
+  assert.ok(Number.isNaN(parseArchiveLength("abc")));
+});
+
+test("IA preview prefers browser-playable H.264 over smaller Theora files", async () => {
+  const fetchMock = async input => {
+    const url = String(input);
+    if (url.startsWith("https://archive.org/advancedsearch.php")) return response({ response: { numFound: 1, docs: [{ identifier: "mixed", title: "Mixed formats" }] } });
+    return response({ metadata: { title: "Mixed formats" }, files: [
+      { name: "Mixed Film.ogv", format: "Ogg Video", length: "00:30:00", size: "150000000" },
+      { name: "Mixed Film.mp4", format: "h.264", length: "1800.2", size: "400000000" },
+      { name: "Mixed Film_512kb.mp4", format: "512Kb MPEG4", length: "1800", size: "200000000" }
+    ] });
+  };
+  const [record] = await searchInternetArchive("mixed", fetchMock, { limit: 1 });
+  assert.equal(record.durationSeconds, 1800);
+  assert.match(record.selectedDirectSourceUrl, /Mixed%20Film_512kb\.mp4$/);
+  assert.match(record.fileUrl, /\.mp4$/);
+  assert.ok(record.directSources.some(source => source.url.endsWith(".ogv")), "Theora stays selectable, only not preferred");
 });

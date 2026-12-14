@@ -56,9 +56,10 @@ class DiagnosticsLogger(context: Context) {
         val listener = PowerManager.OnThermalStatusChangedListener { status ->
             log("THERMAL", "Statuswechsel: ${thermalLabel(status)}")
         }
-        return runCatching {
+        return runCatching<() -> Unit> {
             powerManager.addThermalStatusListener(listener)
-            { runCatching { powerManager.removeThermalStatusListener(listener) } }
+            val unsubscribe: () -> Unit = { runCatching { powerManager.removeThermalStatusListener(listener) } }
+            unsubscribe
         }.getOrElse { {} }
     }
 

@@ -29,6 +29,7 @@ import { buildNightProgram } from "./src/night-program.mjs";
 import { defaultTuvReport, runAllSourceTuvChecks, runSourceTuvCheck, TUV_SOURCES } from "./src/source-tuv.mjs";
 import { filterHistoryEntries, HISTORY_KINDS, normalizeHistory, normalizeWatchlist, recordHistoryEntry, resolveItemKey, toggleWatchlistItem } from "./src/user-collections.mjs";
 import { resolvePlaybackPosition } from "./public/playback-sync.mjs";
+import { createLiveStreamManager, defaultLiveSettings, normalizeLiveSettings, publicLiveSettings } from "./src/live-stream.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.DATA_DIR || path.join(root, "data");
@@ -42,6 +43,7 @@ const nightProgramPath = path.join(dataDir, "night-program.json");
 const nightSchedulePath = path.join(dataDir, "night-schedule.json");
 const broadcastSettingsPath = path.join(dataDir, "broadcast-settings.json");
 const discoveryCursorsPath = path.join(dataDir, "discovery-cursors.json");
+const liveSettingsPath = path.join(dataDir, "live-settings.json");
 const port = Number(process.env.PORT || 3000);
 const mimeTypes = {
   ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -599,6 +601,77 @@ async function serveMedia(req, res, name) {
   createReadStream(filePath).pipe(res);
 }
 
+function describeBroadcastItem(item) {
+  const direct = !item.file && Boolean((item.commonsPageId && isSafeCommonsMediaUrl(item.directMediaUrl)) || (item.archiveIdentifier && isSafeInternetArchiveMediaUrl(item.directMediaUrl)) || (item.cccGuid && isSafeCccMediaUrl(item.directMediaUrl)) || (item.nasaId && isSafeNasaMediaUrl(item.directMediaUrl)) || (item.europeanaId && isSafeEuropeanaMediaUrl(item.directMediaUrl)) || (item.locId && isSafeLocMediaUrl(item.directMediaUrl)) || (item.peerTubeUuid && (item.provider === "blender-open-movies" ? isSafeBlenderMediaUrl(item.directMediaUrl, item.peerTubeUuid) : isSafePeerTubeMediaUrl(item.directMediaUrl, item.peerTubeInstance))));
+  const chosen = direct && !item.cccGuid && !item.peerTubeUuid && !item.nasaId && !item.europeanaId && !item.locId ? chooseDirectSource(item) : null;
+  const mediaUrl = direct ? (item.cccGuid || item.peerTubeUuid || item.nasaId || item.europeanaId || item.locId ? item.directMediaUrl : chosen.url) : `/media/${encodeURIComponent(item.file)}`;
+  const playbackAlternatives = direct && !item.cccGuid && !item.peerTubeUuid && !item.nasaId && !item.europeanaId && !item.locId ? (item.directSources || [])
+    .filter(source => source.url !== chosen.url && Number.isFinite(Number(source.bitrate)) && Number(source.bitrate) > 0 && Number(source.bitrate) < Number(chosen.bitrate) && Number(source.bitrate) <= DIRECT_STREAM_MAX_BITRATE &&
+      (item.commonsPageId ? isSafeCommonsMediaUrl(source.url) : isSafeInternetArchiveMediaUrl(source.url)))
+    .sort((a, b) => Number(a.bitrate) - Number(b.bitrate))
+    .map(source => ({ url: source.url, label: source.label || "niedrigere Qualität", bitrate: Number(source.bitrate) })) : [];
+  const creatorText = item.attribution || item.credit || item.creator || "";
+  const licenseText = [item.licenseId || item.licenseName || "", item.licenseUrl || ""].filter(Boolean).join(" · ") || item.source || "";
+  const meta = {
+    source: item.source || item.provider || "",
+    creator: creatorText,
+    license: licenseText,
+    attribution: item.attribution || creatorText || ""
+  };
+  return { meta, entry: { id: item.id, title: item.title, genre: item.genre || "", mediaUrl,
+    playbackAlternatives,
+    captionsUrl: direct && item.archiveIdentifier && Array.isArray(item.captions) && item.captions.some(caption => caption.language === "en" && isSafeInternetArchiveCaptionUrl(caption.url, item.archiveIdentifier)) ? `/api/captions/${encodeURIComponent(item.id)}/en` : "",
+    videoType: item.videoType || "unknown", videoTypeLabel: videoTypeLabel(item.videoType),
+    streamMode: direct ? "direct-https" : "local", sourceLabel: chosen?.label || (item.cccGuid ? "CCC MP4" : item.peerTubeUuid ? "PeerTube MP4" : item.nasaId ? "NASA MP4" : item.europeanaId ? "Europeana MP4" : item.locId ? "Library of Congress MP4" : direct ? "Original" : "Lokale Datei"),
+    estimatedBitrate: chosen?.bitrate ?? null, width: chosen?.width || item.width || null, height: chosen?.height || item.height || null,
+    creator: creatorText, license: licenseText } };
+}
+
+// --- Live-Sendung an Twitch/Kick --------------------------------------------
+// Streamschlüssel liegen nur lokal (Dateirechte 600) und verlassen den Server
+// nie im Klartext. Gesendet wird ausschließlich die freigegebene Sendeliste.
+let liveSettings = defaultLiveSettings();
+try { liveSettings = normalizeLiveSettings(await readJsonOrDefault(liveSettingsPath, {}), defaultLiveSettings()); }
+catch (error) { console.warn(`Live-Einstellungen ignoriert: ${error.message}`); }
+async function saveLiveSettings(next) {
+  liveSettings = next;
+  await fs.writeFile(liveSettingsPath, `${JSON.stringify(liveSettings, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  await fs.chmod(liveSettingsPath, 0o600).catch(() => {});
+}
+let liveOrder = [];
+async function nextLiveEntry(previousId) {
+  const approved = (await loadCatalog()).filter(item => item.workflowArea === "send-list" && canPlay(item));
+  if (!approved.length) return null;
+  const ids = new Set(approved.map(item => item.id));
+  liveOrder = liveOrder.filter(id => ids.has(id) && id !== previousId);
+  if (!liveOrder.length) {
+    liveOrder = approved.map(item => item.id).filter(id => id !== previousId || approved.length === 1);
+    if (playbackShuffle) for (let i = liveOrder.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [liveOrder[i], liveOrder[j]] = [liveOrder[j], liveOrder[i]]; }
+  }
+  const item = approved.find(entry => entry.id === liveOrder.shift());
+  if (!item) return null;
+  const { meta, entry } = describeBroadcastItem(item);
+  const local = entry.streamMode === "local";
+  const input = local ? path.join(mediaDir, safeName(item.file)) : entry.mediaUrl;
+  if (!local && !/^https:\/\//.test(input)) return null;
+  return { id: item.id, title: item.title, topic: entry.genre || entry.videoTypeLabel || "Freigegebenes Programm", input, isRemote: !local,
+    source: meta.source, creator: meta.creator, license: meta.license, attribution: meta.attribution };
+}
+const liveStream = createLiveStreamManager({
+  nextEntry: nextLiveEntry,
+  overlays: () => broadcastSettings,
+  settings: () => liveSettings
+});
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => { liveStream.shutdown(); setTimeout(() => process.exit(0), 300); });
+
+/** Schutz vor fremden Webseiten: Live-Aktionen nur mit JSON und vom eigenen Ursprung. */
+function isSameOriginJsonRequest(req) {
+  if (!String(req.headers["content-type"] || "").toLowerCase().startsWith("application/json")) return false;
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try { return new URL(origin).host === req.headers.host; } catch { return false; }
+}
+
 async function handle(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
   if (url.pathname === "/broadcast" || url.pathname === "/broadcast/") {
@@ -884,33 +957,36 @@ async function handle(req, res) {
     });
     return sendJson(res, 200, { ok: true, ...updated });
   }
+  if (url.pathname === "/api/live" && req.method === "GET") {
+    return sendJson(res, 200, { settings: publicLiveSettings(liveSettings), status: liveStream.status(), ffmpeg: await liveStream.checkFfmpeg() });
+  }
+  if (url.pathname.startsWith("/api/live/") && req.method === "POST") {
+    if (!isSameOriginJsonRequest(req)) return sendJson(res, 403, { error: "Live-Aktionen sind nur aus der lokalen Oberfläche erlaubt." });
+    const body = await readJsonBody(req, 8 * 1024);
+    try {
+      if (url.pathname === "/api/live/settings") {
+        if (["live", "starting"].includes(liveStream.status().status)) return sendJson(res, 409, { error: "Beende zuerst die Live-Sendung, bevor du die Ziele änderst." });
+        await saveLiveSettings(normalizeLiveSettings(body, liveSettings));
+        return sendJson(res, 200, { settings: publicLiveSettings(liveSettings) });
+      }
+      if (url.pathname === "/api/live/start") {
+        if (body?.confirmRights !== true) return sendJson(res, 400, { error: "Bitte bestätige, dass alle Videos auf der Sendeliste für Twitch und Kick freigegeben sind." });
+        return sendJson(res, 200, { status: await liveStream.start() });
+      }
+      if (url.pathname === "/api/live/stop") return sendJson(res, 200, { status: await liveStream.stop() });
+      if (url.pathname === "/api/live/skip") return sendJson(res, 200, { skipped: liveStream.skip(), status: liveStream.status() });
+    } catch (error) {
+      return sendJson(res, error.statusCode || 400, { error: error.message });
+    }
+    return sendJson(res, 404, { error: "Unbekannte Live-Aktion." });
+  }
   if (url.pathname === "/api/broadcast" && req.method === "GET") {
     const items = await loadCatalog();
     const itemMeta = {};
     const approved = items.filter(item => item.workflowArea === "send-list" && canPlay(item)).map(item => {
-      const direct = !item.file && Boolean((item.commonsPageId && isSafeCommonsMediaUrl(item.directMediaUrl)) || (item.archiveIdentifier && isSafeInternetArchiveMediaUrl(item.directMediaUrl)) || (item.cccGuid && isSafeCccMediaUrl(item.directMediaUrl)) || (item.nasaId && isSafeNasaMediaUrl(item.directMediaUrl)) || (item.europeanaId && isSafeEuropeanaMediaUrl(item.directMediaUrl)) || (item.locId && isSafeLocMediaUrl(item.directMediaUrl)) || (item.peerTubeUuid && (item.provider === "blender-open-movies" ? isSafeBlenderMediaUrl(item.directMediaUrl, item.peerTubeUuid) : isSafePeerTubeMediaUrl(item.directMediaUrl, item.peerTubeInstance))));
-      const chosen = direct && !item.cccGuid && !item.peerTubeUuid && !item.nasaId && !item.europeanaId && !item.locId ? chooseDirectSource(item) : null;
-      const mediaUrl = direct ? (item.cccGuid || item.peerTubeUuid || item.nasaId || item.europeanaId || item.locId ? item.directMediaUrl : chosen.url) : `/media/${encodeURIComponent(item.file)}`;
-      const playbackAlternatives = direct && !item.cccGuid && !item.peerTubeUuid && !item.nasaId && !item.europeanaId && !item.locId ? (item.directSources || [])
-        .filter(source => source.url !== chosen.url && Number.isFinite(Number(source.bitrate)) && Number(source.bitrate) > 0 && Number(source.bitrate) < Number(chosen.bitrate) && Number(source.bitrate) <= DIRECT_STREAM_MAX_BITRATE &&
-          (item.commonsPageId ? isSafeCommonsMediaUrl(source.url) : isSafeInternetArchiveMediaUrl(source.url)))
-        .sort((a, b) => Number(a.bitrate) - Number(b.bitrate))
-        .map(source => ({ url: source.url, label: source.label || "niedrigere Qualität", bitrate: Number(source.bitrate) })) : [];
-      const creatorText = item.attribution || item.credit || item.creator || "";
-      const licenseText = [item.licenseId || item.licenseName || "", item.licenseUrl || ""].filter(Boolean).join(" · ") || item.source || "";
-      itemMeta[item.id] = {
-        source: item.source || item.provider || "",
-        creator: creatorText,
-        license: licenseText,
-        attribution: item.attribution || creatorText || ""
-      };
-      return { id: item.id, title: item.title, genre: item.genre || "", mediaUrl,
-        playbackAlternatives,
-        captionsUrl: direct && item.archiveIdentifier && Array.isArray(item.captions) && item.captions.some(caption => caption.language === "en" && isSafeInternetArchiveCaptionUrl(caption.url, item.archiveIdentifier)) ? `/api/captions/${encodeURIComponent(item.id)}/en` : "",
-        videoType: item.videoType || "unknown", videoTypeLabel: videoTypeLabel(item.videoType),
-        streamMode: direct ? "direct-https" : "local", sourceLabel: chosen?.label || (item.cccGuid ? "CCC MP4" : item.peerTubeUuid ? "PeerTube MP4" : item.nasaId ? "NASA MP4" : item.europeanaId ? "Europeana MP4" : item.locId ? "Library of Congress MP4" : direct ? "Original" : "Lokale Datei"),
-        estimatedBitrate: chosen?.bitrate ?? null, width: chosen?.width || item.width || null, height: chosen?.height || item.height || null,
-        creator: creatorText, license: licenseText };
+      const { meta, entry } = describeBroadcastItem(item);
+      itemMeta[item.id] = meta;
+      return entry;
     });
     return sendJson(res, 200, {
       items: approved,

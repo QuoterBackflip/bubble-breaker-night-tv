@@ -319,6 +319,30 @@ function formatBytes(value) {
   return Number(value) >= 1024 ** 3 ? `${(value / 1024 ** 3).toFixed(2)} GB` : `${(value / 1024 ** 2).toFixed(2)} MB`;
 }
 
+// Theora (.ogv) spielen Chrome (ab 123) und Safari nicht mehr ab. Ist die gespeicherte
+// Auswahl nicht abspielbar, nimmt die Vorschau die beste abspielbare Datei bis 5 Mbit/s.
+function previewPlayable(source) {
+  const name = String(source?.url || source?.name || "").toLowerCase().split("?")[0];
+  const probe = document.createElement("video");
+  if (name.endsWith(".ogv") || name.endsWith(".ogg")) return Boolean(probe.canPlayType('video/ogg; codecs="theora"'));
+  if (name.endsWith(".webm")) return Boolean(probe.canPlayType("video/webm"));
+  return true;
+}
+function previewRank(source) {
+  const name = String(source?.url || source?.name || "").toLowerCase();
+  const type = String(source?.type || "").toLowerCase();
+  if (/\.(?:mp4|m4v)$/.test(name) && (type.includes("h.264") || type.includes("512kb"))) return 0;
+  if (/\.(?:mp4|m4v)$/.test(name)) return 1;
+  if (name.endsWith(".webm")) return 2;
+  return 3;
+}
+function pickPreviewSource(item) {
+  const eligible = (item.directSources || []).filter(source => Number(source.bitrate) > 0 && Number(source.bitrate) <= 5_000_000);
+  const selected = eligible.find(source => source.url === item.selectedDirectSourceUrl);
+  if (selected && previewPlayable(selected)) return selected;
+  const playable = eligible.filter(previewPlayable);
+  return [...(playable.length ? playable : eligible)].sort((a, b) => previewRank(a) - previewRank(b) || Number(a.bitrate) - Number(b.bitrate))[0];
+}
 function formatBitrate(bitsPerSecond) {
   return Number.isFinite(Number(bitsPerSecond)) && Number(bitsPerSecond) > 0
     ? `${(Number(bitsPerSecond) / 1_000_000).toFixed(2)} Mbit/s` : "Bitrate unbekannt";
@@ -664,8 +688,7 @@ function renderCandidates() {
     const safety = item.contentSafety || assessMetadataFallback(item);
     const safetyNote = document.createElement("p"); safetyNote.className = safety.state === "exclude" ? "legal-note error" : "legal-note";
     safetyNote.textContent = `Inhaltsfilter: ${safety.label || "Prüfung erforderlich"}. ${(safety.reasons || []).join(" · ")} Metadaten prüfen nur Text und Kategorien, keine Video- oder Tonszenen.`; card.append(safetyNote);
-    const previewSource = item.directSources?.find(source => source.url === item.selectedDirectSourceUrl && Number(source.bitrate) > 0 && Number(source.bitrate) <= 5_000_000)
-      || [...(item.directSources || [])].filter(source => Number(source.bitrate) > 0 && Number(source.bitrate) <= 5_000_000).sort((a, b) => Number(a.bitrate) - Number(b.bitrate))[0];
+    const previewSource = pickPreviewSource(item);
     const previewUrl = item.hasLocalFile ? `/review-media/${encodeURIComponent(item.id)}` : (item.commonsPageId || item.archiveIdentifier) ? previewSource?.url || "" : item.directMediaUrl;
     let preview = null;
     let previewError = null;
@@ -673,7 +696,7 @@ function renderCandidates() {
       const sourceLabel = document.createElement("label"); sourceLabel.textContent = "Direkte HTTPS-Qualität · Auswahl wirkt nur auf die Vorschau";
       const sourceSelect = document.createElement("select"); sourceSelect.className = "direct-source-select";
       const eligibleSources = item.directSources.filter(source => Number.isFinite(Number(source.bitrate)) && Number(source.bitrate) > 0 && Number(source.bitrate) <= 5_000_000);
-      const defaultPreviewSource = eligibleSources.find(source => source.url === item.selectedDirectSourceUrl) || [...eligibleSources].sort((a, b) => Number(a.bitrate) - Number(b.bitrate))[0];
+      const defaultPreviewSource = pickPreviewSource(item);
       for (const source of item.directSources) {
         const option = document.createElement("option"); option.value = source.url;
         option.disabled = !Number.isFinite(Number(source.bitrate)) || Number(source.bitrate) <= 0 || Number(source.bitrate) > 5_000_000;
