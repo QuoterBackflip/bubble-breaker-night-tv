@@ -31,3 +31,4 @@ Arbeitsweise: Code ändern und Ideen sammeln – eine neue APK nur auf ausdrück
 - [ ] Lieblingssammlungen merken und bevorzugt durchsuchen
 - [ ] Chat-Befehle `!was` / `!thema` (Infos zum laufenden Video im Bild)
 - [ ] KI-Moderationssprüche zwischen den Clips (später)
+- [ ] Live-Tab: Anzahl Videos je Ziel anzeigen (Kick / Kick + Twitch) – Luxus, niedrige Priorität
