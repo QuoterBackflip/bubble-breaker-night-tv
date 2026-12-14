@@ -132,17 +132,23 @@ class DiscoveryAdapters {
             if (scopeMode == ArchiveScope.OPEN_SOURCE_MOVIES && collections.none { it.equals("opensource_movies", true) }) continue
             if (scopeMode == ArchiveScope.FEDFLIX && collections.none { it.equals("fedflix", true) }) continue
             val files = detail.optJSONArray("files") ?: continue
+            // ExoPlayer kann kein Theora (.ogv) dekodieren. Deshalb nur MP4/M4V/WebM,
+            // bevorzugt die H.264-Ableitungen von archive.org, dann die kleinste Bitrate.
             val file = (0 until files.length()).mapNotNull { files.optJSONObject(it) }
-                .filter { f -> f.optString("name").substringAfterLast('.', "").lowercase() in setOf("mp4", "webm", "ogv", "m4v") }
-                .filter { f -> number(f.opt("length")) in 1200.0..9000.0 && number(f.opt("size")) > 0 }
-                .sortedBy { number(it.opt("size")) * 8.0 / number(it.opt("length")) }
+                .filter { f -> archivePlaybackRank(f) < Int.MAX_VALUE }
+                .filter { f -> archiveSeconds(f.opt("length")) in 1200.0..9000.0 && number(f.opt("size")) > 0 }
+                .sortedWith(compareBy<JSONObject>(
+                    { if (archiveBitrate(it) in 1..5_000_000) 0 else 1 },
+                    { archivePlaybackRank(it) },
+                    { archiveBitrate(it) }
+                ))
                 .firstOrNull() ?: continue
-            val duration = number(file.opt("length")).toLong()
+            val duration = archiveSeconds(file.opt("length")).toLong()
             val filename = file.optString("name")
             if (filename.contains('/') || filename.contains("..")) continue
-            val mediaUrl = "https://archive.org/download/${enc(id)}/${enc(filename)}"
+            val mediaUrl = "https://archive.org/download/${enc(id)}/${encPath(filename)}"
             if (!RightsGate.isSafeMediaUrl(targetProvider, mediaUrl)) continue
-            val bitrate = (number(file.opt("size")) * 8 / duration).toLong()
+            val bitrate = archiveBitrate(file)
             val sources = if (bitrate in 1..5_000_000) listOf(DirectSource(mediaUrl, filename, bitrate)) else emptyList()
             val licenseUrl = clean(metadata.optString("licenseurl").ifBlank { doc.optString("licenseurl") })
             val licenseName = identifyLicense(licenseUrl, licenseUrl)
@@ -368,4 +374,34 @@ class DiscoveryAdapters {
     private fun clean(value: String): String = value.replace(Regex("<[^>]*>"), " ").replace("&amp;", "&").replace("&quot;", "\"")
         .replace("&#39;", "'").replace(Regex("\\s+"), " ").trim().take(1600)
     private fun enc(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+
+    /** Pfadsegment kodieren: URLEncoder macht aus Leerzeichen "+", das in URL-Pfaden kein Leerzeichen ist. */
+    private fun encPath(value: String): String = enc(value).replace("+", "%20")
+
+    /** archive.org liefert "length" als Sekunden ("1234.5") oder als "HH:MM:SS" / "MM:SS". */
+    internal fun archiveSeconds(value: Any?): Double {
+        val text = value?.toString()?.trim().orEmpty()
+        text.toDoubleOrNull()?.let { return it }
+        val parts = text.split(':')
+        if (parts.size !in 2..3) return 0.0
+        val numbers = parts.map { it.toDoubleOrNull() ?: return 0.0 }
+        return numbers.fold(0.0) { total, part -> total * 60 + part }
+    }
+
+    private fun archiveBitrate(file: JSONObject): Long {
+        val duration = archiveSeconds(file.opt("length"))
+        return if (duration > 0) (number(file.opt("size")) * 8 / duration).toLong() else 0L
+    }
+
+    /** Kleinere Zahl = besser abspielbar. Int.MAX_VALUE = auf Android nicht abspielbar. */
+    internal fun archivePlaybackRank(file: JSONObject): Int {
+        val extension = file.optString("name").substringAfterLast('.', "").lowercase()
+        val format = file.optString("format").lowercase()
+        return when {
+            extension in setOf("mp4", "m4v") && (format.contains("h.264") || format.contains("512kb")) -> 0
+            extension in setOf("mp4", "m4v") -> 1
+            extension == "webm" -> 2
+            else -> Int.MAX_VALUE
+        }
+    }
 }

@@ -50,6 +50,26 @@ export function isSafeInternetArchiveCaptionUrl(value, identifier) {
   } catch { return false; }
 }
 
+// archive.org liefert "length" als Sekunden ("1234.5") oder als "HH:MM:SS" / "MM:SS".
+export function parseArchiveLength(value) {
+  const text = String(value ?? "").trim();
+  if (/^\d+(?:\.\d+)?$/.test(text)) return Number(text);
+  const parts = text.split(":");
+  if (parts.length < 2 || parts.length > 3 || !parts.every(part => /^\d+(?:\.\d+)?$/.test(part))) return NaN;
+  return parts.reduce((total, part) => total * 60 + Number(part), 0);
+}
+
+// Kleinere Zahl = in Browsern und auf Android zuverlässiger abspielbar.
+// Theora (.ogv) unterstützen Chrome (seit Version 123), Safari und ExoPlayer nicht mehr.
+export function archivePlaybackRank(source) {
+  const name = String(source?.name || "").toLowerCase();
+  const type = String(source?.type || "").toLowerCase();
+  if (/\.(?:mp4|m4v)$/.test(name) && (type.includes("h.264") || type.includes("512kb"))) return 0;
+  if (/\.(?:mp4|m4v)$/.test(name)) return 1;
+  if (name.endsWith(".webm")) return 2;
+  return 3;
+}
+
 function estimateBitrate(file, durationSeconds) {
   const size = Number(file?.size);
   return size > 0 && durationSeconds > 0 ? size * 8 / durationSeconds : null;
@@ -65,17 +85,17 @@ function normalizeArchiveItem(searchDoc, metadata, source = "internet-archive", 
   const files = (Array.isArray(metadata?.files) ? metadata.files : []).filter(file => {
     const name = String(file?.name || "");
     const ext = (name.match(/\.[^.]+$/)?.[0] || "").toLowerCase();
-    return VIDEO_EXTENSIONS.has(ext) && Number(file?.length) >= minDurationSeconds && Number(file?.length) <= 9000 &&
+    const length = parseArchiveLength(file?.length);
+    return VIDEO_EXTENSIONS.has(ext) && length >= minDurationSeconds && length <= 9000 &&
       !/thumb|sample|preview|low\s*res/i.test(name);
   }).map(file => {
-    const durationSeconds = Number(file.length);
+    const durationSeconds = parseArchiveLength(file.length);
     const url = `https://archive.org/download/${encodeURIComponent(identifier)}/${String(file.name).split("/").map(encodeURIComponent).join("/")}`;
     return { url, name: plain(file.name, 180), type: String(file.format || "").toLowerCase(), durationSeconds,
       bitrate: estimateBitrate(file, durationSeconds), size: Number(file.size) || null, sha1: String(file.sha1 || "") };
   }).filter(source => isSafeInternetArchiveMediaUrl(source.url));
   if (!files.length) return null;
-  files.sort((a, b) => (a.type.includes("h.264") || a.name.toLowerCase().endsWith(".mp4") ? -1 : 1) -
-    (b.type.includes("h.264") || b.name.toLowerCase().endsWith(".mp4") ? -1 : 1) || (a.bitrate ?? Infinity) - (b.bitrate ?? Infinity));
+  files.sort((a, b) => archivePlaybackRank(a) - archivePlaybackRank(b) || (a.bitrate ?? Infinity) - (b.bitrate ?? Infinity));
   const primary = files[0];
   const captions = (Array.isArray(metadata?.files) ? metadata.files : []).map(file => {
     const name = String(file?.name || "");
@@ -101,7 +121,7 @@ function normalizeArchiveItem(searchDoc, metadata, source = "internet-archive", 
   const contentSafety = assessSafeStreamMetadata({ title, description, categories: [...collection, ...subjects] });
   const directSources = files.map(file => ({ url: file.url, name: file.name, label: file.name, type: file.type, bitrate: file.bitrate, size: file.size, durationSeconds: file.durationSeconds, sha1: file.sha1 }));
   const selected = directSources.filter(source => source.bitrate > 0 && source.bitrate <= 5_000_000)
-    .sort((a, b) => a.bitrate - b.bitrate)[0] || directSources[0];
+    .sort((a, b) => archivePlaybackRank(a) - archivePlaybackRank(b) || a.bitrate - b.bitrate)[0] || directSources[0];
   const prefix = source === "prelinger" ? "prelinger" : source === "opensource-movies" ? "osm" : source === "fedflix" ? "fedflix" : "ia";
   const collectionLabel = source === "prelinger" ? "Prelinger Archives" : source === "opensource-movies" ? "Open Source Movies" : source === "fedflix" ? "FedFlix / NARA" : "";
   return {
