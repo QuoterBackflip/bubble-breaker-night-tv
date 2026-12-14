@@ -1,6 +1,8 @@
 package com.quoterbackflip.nighttv.ui
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,6 +35,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,7 +55,17 @@ import com.quoterbackflip.nighttv.live.LivePhase
 import com.quoterbackflip.nighttv.live.LivePolicy
 import com.quoterbackflip.nighttv.live.LiveSettingsStore
 import com.quoterbackflip.nighttv.live.LiveStreamEngine
+import com.quoterbackflip.nighttv.live.TwitchAccount
+import com.quoterbackflip.nighttv.live.TwitchAuthClient
+import com.quoterbackflip.nighttv.live.TwitchAuthPolicy
+import com.quoterbackflip.nighttv.live.TwitchDeviceCode
+import com.quoterbackflip.nighttv.live.TwitchPollState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Tab „Live“: Ziele (Twitch/Kick) einrichten und das Sendebild live übertragen.
@@ -82,6 +95,103 @@ fun LiveMobileTab(
     }
 
     val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val scope = rememberCoroutineScope()
+    var twitchAccount by remember { mutableStateOf(store.loadTwitchAccount()) }
+    var clientIdInput by remember { mutableStateOf(twitchAccount.clientId) }
+    var pendingCode by remember { mutableStateOf<TwitchDeviceCode?>(null) }
+    var linkJob by remember { mutableStateOf<Job?>(null) }
+    var twitchMessage by remember { mutableStateOf("") }
+    var starting by remember { mutableStateOf(false) }
+
+    fun applyTwitchKey(key: String) {
+        settings = settings.copy(destinations = settings.destinations.map {
+            if (it.id == LiveDestinationId.TWITCH) it.copy(enabled = true, streamKey = key, ingestUrl = it.ingestUrl.ifBlank { LiveDestinationId.TWITCH.defaultIngestUrl }) else it
+        })
+        store.save(settings)
+    }
+
+    fun storeAccount(account: TwitchAccount) {
+        twitchAccount = account
+        store.saveTwitchAccount(account)
+    }
+
+    fun connectTwitch() {
+        val clientId = try { TwitchAuthPolicy.normalizeClientId(clientIdInput) } catch (error: IllegalArgumentException) {
+            twitchMessage = error.message.orEmpty(); return
+        }
+        if (clientId.isBlank()) { twitchMessage = "Trage zuerst die Client-ID deiner Twitch-Anwendung ein."; return }
+        storeAccount(twitchAccount.copy(clientId = clientId))
+        linkJob?.cancel()
+        linkJob = scope.launch {
+            try {
+                val code = withContext(Dispatchers.IO) { TwitchAuthClient.startDeviceFlow(clientId) }
+                pendingCode = code
+                twitchMessage = ""
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(code.verificationUri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                val deadline = System.currentTimeMillis() + code.expiresInSeconds * 1000L
+                var interval = code.intervalSeconds
+                while (System.currentTimeMillis() < deadline) {
+                    delay(interval * 1000L)
+                    val (state, token) = withContext(Dispatchers.IO) { TwitchAuthClient.pollToken(clientId, code.deviceCode) }
+                    when (state) {
+                        TwitchPollState.OK -> {
+                            val (account, key) = withContext(Dispatchers.IO) { TwitchAuthClient.accountAndKey(clientId, token!!) }
+                            storeAccount(account)
+                            applyTwitchKey(key)
+                            twitchMessage = "Verknüpft mit „${account.displayName}“. Der Streamschlüssel ist eingetragen."
+                            return@launch
+                        }
+                        TwitchPollState.PENDING -> Unit
+                        TwitchPollState.SLOW_DOWN -> interval += 5
+                        TwitchPollState.DENIED -> { twitchMessage = "Die Verbindung wurde auf Twitch abgelehnt."; return@launch }
+                        TwitchPollState.EXPIRED -> { twitchMessage = "Der Code ist abgelaufen. Bitte erneut verbinden."; return@launch }
+                        TwitchPollState.ERROR -> { twitchMessage = "Twitch-Anmeldung fehlgeschlagen. Bitte erneut versuchen."; return@launch }
+                    }
+                }
+                twitchMessage = "Der Code ist abgelaufen. Bitte erneut verbinden."
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                twitchMessage = error.message ?: "Twitch-Anmeldung fehlgeschlagen."
+            } finally {
+                pendingCode = null
+            }
+        }
+    }
+
+    fun disconnectTwitch() {
+        val account = twitchAccount
+        linkJob?.cancel()
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val token = TwitchAuthClient.refresh(account.clientId, account.refreshToken)
+                    TwitchAuthClient.revoke(account.clientId, token.accessToken)
+                }
+            }
+            storeAccount(TwitchAccount(clientId = account.clientId))
+            settings = settings.copy(destinations = settings.destinations.map {
+                if (it.id == LiveDestinationId.TWITCH) it.copy(enabled = false, streamKey = "") else it
+            })
+            store.save(settings)
+            twitchMessage = "Twitch-Konto getrennt."
+        }
+    }
+
+    /** Vor dem Start: bei verknüpftem Konto den aktuellen Schlüssel holen. Fehler sind nicht fatal. */
+    suspend fun refreshTwitchKeyIfLinked() {
+        val account = twitchAccount
+        if (!account.isLinked || !settings.destination(LiveDestinationId.TWITCH).enabled) return
+        runCatching {
+            withContext(Dispatchers.IO) {
+                val token = TwitchAuthClient.refresh(account.clientId, account.refreshToken)
+                TwitchAuthClient.accountAndKey(account.clientId, token.copy(refreshToken = token.refreshToken.ifBlank { account.refreshToken }))
+            }
+        }.onSuccess { (fresh, key) ->
+            storeAccount(fresh)
+            applyTwitchKey(key)
+        }.onFailure { twitchMessage = it.message ?: "Twitch-Schlüssel konnte nicht aufgefrischt werden – der gespeicherte wird genutzt." }
+    }
 
     fun saveSettings(): Boolean = try {
         val destinations = settings.destinations.map { destination ->
@@ -148,14 +258,20 @@ fun LiveMobileTab(
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                         ) notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        try {
-                            LiveStreamEngine.start(context, settings, shuffleEnabled, showLowerThird, bumperEnabled)
-                            formMessage = ""
-                        } catch (error: IllegalArgumentException) {
-                            formMessage = error.message ?: "Live-Start nicht möglich."
+                        starting = true
+                        scope.launch {
+                            refreshTwitchKeyIfLinked()
+                            try {
+                                LiveStreamEngine.start(context, settings, shuffleEnabled, showLowerThird, bumperEnabled)
+                                formMessage = ""
+                            } catch (error: IllegalArgumentException) {
+                                formMessage = error.message ?: "Live-Start nicht möglich."
+                            } finally {
+                                starting = false
+                            }
                         }
                     },
-                    enabled = approvedCount > 0,
+                    enabled = approvedCount > 0 && !starting,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC8FA72), contentColor = Color(0xFF0D121C))
                 ) { Text("Live gehen", fontWeight = FontWeight.Bold) }
             } else {
@@ -182,6 +298,20 @@ fun LiveMobileTab(
                             checked = destination.enabled,
                             enabled = !active,
                             onCheckedChange = { checked -> updateDestination(destination.id) { it.copy(enabled = checked) } }
+                        )
+                    }
+                    if (destination.id == LiveDestinationId.TWITCH) {
+                        TwitchAccountSection(
+                            account = twitchAccount,
+                            clientIdInput = clientIdInput,
+                            onClientIdChange = { clientIdInput = it },
+                            pendingCode = pendingCode,
+                            message = twitchMessage,
+                            enabled = !active,
+                            onConnect = { connectTwitch() },
+                            onCancel = { linkJob?.cancel(); pendingCode = null; twitchMessage = "Verbindung abgebrochen." },
+                            onOpenActivation = { uri -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri))) } },
+                            onDisconnect = { disconnectTwitch() }
                         )
                     }
                     OutlinedTextField(
@@ -271,4 +401,58 @@ private fun formatElapsed(ms: Long): String {
     val m = (total / 60) % 60
     val s = total % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+@Composable
+private fun TwitchAccountSection(
+    account: TwitchAccount,
+    clientIdInput: String,
+    onClientIdChange: (String) -> Unit,
+    pendingCode: TwitchDeviceCode?,
+    message: String,
+    enabled: Boolean,
+    onConnect: () -> Unit,
+    onCancel: () -> Unit,
+    onOpenActivation: (String) -> Unit,
+    onDisconnect: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF0D121C)),
+        border = BorderStroke(1.dp, Color(0x33A78BFA)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (account.isLinked) {
+                Text("Verknüpft mit Twitch-Konto „${account.displayName.ifBlank { account.login }}“", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Color(0xFFC8FA72))
+                Text("Der Streamschlüssel wird automatisch geholt und vor jedem „Live gehen“ aufgefrischt.", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                OutlinedButton(onClick = onDisconnect, enabled = enabled) { Text("Trennen") }
+            } else if (pendingCode != null) {
+                Text("Öffne twitch.tv/activate, melde dich an und gib diesen Code ein:", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                Text(pendingCode.userCode, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 26.sp, color = Color(0xFFC8FA72))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onOpenActivation(pendingCode.verificationUri) }) { Text("Twitch öffnen") }
+                    OutlinedButton(onClick = onCancel) { Text("Abbrechen") }
+                }
+            } else {
+                Text("Konto verknüpfen (optional): Der Schlüssel wird dann automatisch eingetragen.", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                OutlinedTextField(
+                    value = clientIdInput,
+                    onValueChange = { onClientIdChange(it.trim().take(40)) },
+                    label = { Text("Client-ID deiner Twitch-Anwendung") },
+                    singleLine = true,
+                    enabled = enabled,
+                    textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(onClick = onConnect, enabled = enabled) { Text("Mit Twitch verbinden") }
+                Text(
+                    "Client-ID: auf dev.twitch.tv/console/apps eine Anwendung registrieren (OAuth-Redirect-URL http://localhost, Kategorie „Broadcaster Suite“, Client-Typ „Öffentlich“). " +
+                        "Ein Client-Secret wird nicht gebraucht. Angefragt wird nur „Streamschlüssel lesen“.",
+                    fontSize = 11.sp,
+                    color = Color(0xFF94A3B8)
+                )
+            }
+            if (message.isNotBlank()) Text(message, fontSize = 12.sp, color = Color(0xFFFBBF24))
+        }
+    }
 }

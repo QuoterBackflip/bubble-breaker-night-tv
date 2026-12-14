@@ -45,6 +45,25 @@ class LiveSettingsStore(context: Context) {
         editor.apply()
     }
 
+    fun loadTwitchAccount(): TwitchAccount = TwitchAccount(
+        clientId = prefs.getString("twitch.clientId", "").orEmpty(),
+        refreshToken = prefs.getString("twitch.refreshToken", null)?.let { decrypt(it) }.orEmpty(),
+        userId = prefs.getString("twitch.userId", "").orEmpty(),
+        login = prefs.getString("twitch.login", "").orEmpty(),
+        displayName = prefs.getString("twitch.displayName", "").orEmpty()
+    )
+
+    fun saveTwitchAccount(account: TwitchAccount) {
+        val editor = prefs.edit()
+            .putString("twitch.clientId", account.clientId)
+            .putString("twitch.userId", account.userId)
+            .putString("twitch.login", account.login)
+            .putString("twitch.displayName", account.displayName)
+        if (account.refreshToken.isBlank()) editor.remove("twitch.refreshToken")
+        else editor.putString("twitch.refreshToken", encrypt(account.refreshToken))
+        editor.apply()
+    }
+
     private fun secretKey(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
