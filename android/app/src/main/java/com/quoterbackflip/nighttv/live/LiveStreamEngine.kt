@@ -47,7 +47,9 @@ data class LiveStatus(
     val startedAtMs: Long = 0L,
     val clipsPlayed: Int = 0,
     val message: String = "",
-    val log: List<String> = emptyList()
+    val log: List<String> = emptyList(),
+    /** Kurzer Stand der Zuschauer-Abstimmung für die App-Anzeige. */
+    val pollLine: String = ""
 ) {
     val isActive: Boolean get() = phase == LivePhase.CONNECTING || phase == LivePhase.LIVE
 }
@@ -84,12 +86,22 @@ object LiveStreamEngine {
     private var bumperEnabled = true
     private var generation = 0
 
+    // Zuschauer-Abstimmung
+    private var chat: ChatBridge? = null
+    private var poll: ChatPoll? = null
+    private var pollEnabled = false
+    private var clipTitle: String? = null
+    private var clipLowerThird: String? = null
+    private var titleVisible = false
+    private var pollNote = ""
+
     fun start(
         context: Context,
         settings: LiveSettings,
         shuffleEnabled: Boolean,
         showLowerThird: Boolean,
-        showBumper: Boolean
+        showBumper: Boolean,
+        chatSettings: ChatSettings = ChatSettingsStore(context).load()
     ) {
         check(Looper.myLooper() == Looper.getMainLooper())
         if (_status.value.isActive) return
@@ -135,6 +147,13 @@ object LiveStreamEngine {
                 multi.startStream(MultiType.RTMP, index, destination.endpoint)
             }
             LiveStreamService.start(context.applicationContext, "LIVE · ${ready.joinToString(" + ") { it.id.label }}")
+            pollEnabled = chatSettings.pollEnabled
+            if (pollEnabled) {
+                chat = ChatBridge(
+                    onMessage = { platform, user, text -> if (token == generation) onChatMessage(platform, user, text) },
+                    onStatus = { line -> if (token == generation) appendLog(line) }
+                ).also { it.start(chatSettings) }
+            }
             playNext()
         } catch (error: Throwable) {
             finish(LivePhase.ERROR, "Live-Start fehlgeschlagen: ${LivePolicy.redact(error.message ?: error.javaClass.simpleName, secrets)}")
@@ -216,7 +235,14 @@ object LiveStreamEngine {
         val context = appContext ?: return
         val exo = player ?: return
         main.removeCallbacksAndMessages(OVERLAY_TOKEN)
+        refreshPending = false
         val approved = loadApproved(context)
+        val chosen = poll?.winner()?.takeIf { winner -> approved.any { it.id == winner.id } }
+        poll = null
+        if (chosen != null) {
+            order = listOf(chosen.id) + order.filter { it != chosen.id }
+            appendLog("Zuschauer haben gewählt: ${chosen.title}")
+        }
         val (nextId, rest) = LivePolicy.nextOrder(order, approved.map { it.id }, currentId, shuffle) { Random.nextInt(it) }
         order = rest
         val item = approved.firstOrNull { it.id == nextId }
@@ -260,9 +286,62 @@ object LiveStreamEngine {
             creator = item.rightsHolder,
             license = item.licenseName.ifBlank { item.licenseId }
         ) else null
-        showOverlay(LiveOverlayRenderer.clipOverlay(item.title, lowerThird))
-        main.postAtTime({ showOverlay(LiveOverlayRenderer.clipOverlay(null, lowerThird)) }, OVERLAY_TOKEN, android.os.SystemClock.uptimeMillis() + LivePolicy.TITLE_MS)
+        clipTitle = item.title
+        clipLowerThird = lowerThird
+        titleVisible = true
+        pollNote = ""
+        poll = if (pollEnabled) newPoll(item.id) else null
+        renderClipOverlay()
+        main.postAtTime({ titleVisible = false; renderClipOverlay() }, OVERLAY_TOKEN, android.os.SystemClock.uptimeMillis() + LivePolicy.TITLE_MS)
         player?.playWhenReady = true
+    }
+
+    /** Wahl zwischen den nächsten Videos der Sendereihenfolge (mind. 2, sonst keine Abstimmung). */
+    private fun newPoll(currentItemId: String): ChatPoll? {
+        val context = appContext ?: return null
+        val approved = loadApproved(context)
+        val titles = approved.associate { it.id to it.title }
+        val upcoming = order + approved.map { it.id }.shuffled()
+        val options = ChatPoll.optionsFrom(upcoming, titles, currentItemId)
+        return if (options.size >= 2) ChatPoll(options) else null
+    }
+
+    private fun renderClipOverlay() {
+        if (!_status.value.isActive) return
+        val p = poll
+        val view = p?.let { LiveOverlayRenderer.PollView(it.options.map { o -> o.title }, it.counts, it.skipCount, it.neededSkips, pollNote) }
+        showOverlay(LiveOverlayRenderer.clipOverlay(if (titleVisible) clipTitle else null, clipLowerThird, view))
+        _status.value = _status.value.copy(
+            pollLine = if (p == null) "" else p.options.mapIndexed { i, o -> "${i + 1}: ${p.counts[i]}× ${o.title.take(30)}" }.joinToString(" · ") + " · skip ${p.skipCount}/${p.neededSkips}"
+        )
+    }
+
+    private fun onChatMessage(platform: String, user: String, text: String) {
+        if (!_status.value.isActive) return
+        val p = poll ?: return
+        when (val result = p.handle("$platform:$user", text)) {
+            is ChatPoll.Result.Voted -> {
+                pollNote = "$user stimmt für ${result.optionIndex + 1}"
+                scheduleOverlayRefresh()
+            }
+            is ChatPoll.Result.SkipVote -> {
+                pollNote = "$user will weiter (${result.count}/${result.needed})"
+                if (result.reached) {
+                    appendLog("Zuschauer überspringen den Clip (${result.count}× !skip)")
+                    failuresInRow = 0
+                    playNext()
+                } else scheduleOverlayRefresh()
+            }
+            ChatPoll.Result.Ignored -> Unit
+        }
+    }
+
+    /** Höchstens zweimal pro Sekunde neu zeichnen, auch wenn viele gleichzeitig abstimmen. */
+    private var refreshPending = false
+    private fun scheduleOverlayRefresh() {
+        if (refreshPending) return
+        refreshPending = true
+        main.postAtTime({ refreshPending = false; renderClipOverlay() }, OVERLAY_TOKEN, android.os.SystemClock.uptimeMillis() + 500)
     }
 
     private fun showOverlay(bitmap: Bitmap) {
@@ -325,6 +404,9 @@ object LiveStreamEngine {
     private fun finish(phase: LivePhase, message: String) {
         generation += 1
         main.removeCallbacksAndMessages(OVERLAY_TOKEN)
+        refreshPending = false
+        chat?.stop(); chat = null
+        poll = null
         val multi = stream
         stream = null
         overlay = null
@@ -343,6 +425,7 @@ object LiveStreamEngine {
             phase = phase,
             destinations = _status.value.destinations.map { it.copy(state = "beendet") },
             currentTitle = "",
+            pollLine = "",
             message = LivePolicy.redact(message, secrets),
             log = log
         )

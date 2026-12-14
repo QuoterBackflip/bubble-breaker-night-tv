@@ -46,6 +46,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.quoterbackflip.nighttv.live.ChatSettingsStore
 import com.quoterbackflip.nighttv.live.LiveDestinationId
 import com.quoterbackflip.nighttv.live.LiveDestinationSettings
 import com.quoterbackflip.nighttv.live.LivePhase
@@ -73,6 +74,8 @@ fun LiveMobileTab(
     var kbpsInput by remember { mutableStateOf(settings.videoKbps.toString()) }
     var confirmRights by remember { mutableStateOf(false) }
     var formMessage by remember { mutableStateOf("") }
+    val chatStore = remember(context) { ChatSettingsStore(context) }
+    var chatSettings by remember { mutableStateOf(chatStore.load()) }
     val status by LiveStreamEngine.status.collectAsState()
     val active = status.isActive
 
@@ -94,6 +97,8 @@ fun LiveMobileTab(
         val next = settings.copy(destinations = destinations, videoKbps = LivePolicy.clampVideoKbps(kbpsInput.toIntOrNull() ?: settings.videoKbps))
         store.save(next)
         settings = next
+        chatStore.save(chatSettings)
+        chatSettings = chatStore.load()
         keyInputs.value = LiveDestinationId.entries.associateWith { "" }
         kbpsInput = next.videoKbps.toString()
         formMessage = "Ziele gespeichert."
@@ -127,6 +132,7 @@ fun LiveMobileTab(
                 }
                 Text(headline, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = if (active) Color(0xFFFF8A8F) else Color.White)
                 if (status.currentTitle.isNotBlank()) Text("Jetzt: ${status.currentTitle}", fontSize = 13.sp, color = Color(0xFFCBD5E1))
+                if (active && status.pollLine.isNotBlank()) Text("Abstimmung: ${status.pollLine}", fontSize = 12.sp, color = Color(0xFFC8FA72))
                 status.destinations.forEach { Text("${it.id.label}: ${it.state}", fontSize = 12.sp, color = Color(0xFF94A3B8)) }
                 if (!active && status.message.isNotBlank()) Text(status.message, fontSize = 12.sp, color = if (status.phase == LivePhase.ERROR) Color(0xFFFCA5A5) else Color(0xFF94A3B8))
                 Text("Sendeliste: $approvedCount freigegebene Videos · Bauchbinde ${if (showLowerThird) "an" else "aus"} · Bumper ${if (bumperEnabled) "an" else "aus"} · ${if (shuffleEnabled) "Zufall" else "der Reihe nach"}", fontSize = 11.sp, color = Color(0xFF64748B))
@@ -211,6 +217,45 @@ fun LiveMobileTab(
                         }
                     }
                 }
+            }
+        }
+
+        // --- Zuschauer-Abstimmung -------------------------------------------------
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
+            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Zuschauer-Abstimmung", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = chatSettings.pollEnabled, enabled = !active, onCheckedChange = { checked ->
+                        chatSettings = chatSettings.copy(pollEnabled = checked); chatStore.save(chatSettings)
+                    })
+                }
+                OutlinedTextField(
+                    value = chatSettings.twitchChannel,
+                    onValueChange = { chatSettings = chatSettings.copy(twitchChannel = it) },
+                    label = { Text("Twitch-Kanalname") },
+                    singleLine = true,
+                    enabled = !active,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = chatSettings.kickChannel,
+                    onValueChange = { chatSettings = chatSettings.copy(kickChannel = it) },
+                    label = { Text("Kick-Kanalname oder Chatroom-ID") },
+                    singleLine = true,
+                    enabled = !active,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "Im Sendebild steht oben rechts, welche drei Videos als Nächstes zur Wahl stehen. Zuschauer tippen 1, 2 oder 3 in den Chat; " +
+                        "das Video mit den meisten Stimmen läuft danach. Mit !skip von zwei Zuschauern wird der laufende Clip übersprungen. " +
+                        "Der Chat wird nur gelesen, die App schreibt nichts hinein. Falls Kick den Kanalnamen blockiert, trag die Chatroom-ID (nur Ziffern) ein.",
+                    fontSize = 11.sp,
+                    color = Color(0xFF94A3B8)
+                )
             }
         }
 

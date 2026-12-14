@@ -73,6 +73,8 @@ dependencies {
     // RTMP/RTMPS-Live-Streaming (Twitch, Kick). 2.6.1 ist die letzte Version mit Kotlin 2.1,
     // die der Kotlin-2.0-Compiler dieses Projekts noch lesen kann.
     implementation("com.github.pedroSG94.RootEncoder:library:2.6.1")
+    // Chat von Twitch/Kick mitlesen (WebSocket) für die Zuschauer-Abstimmung
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")

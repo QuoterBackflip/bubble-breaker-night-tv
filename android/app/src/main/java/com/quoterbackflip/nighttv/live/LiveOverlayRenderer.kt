@@ -21,12 +21,51 @@ object LiveOverlayRenderer {
     private const val H = LivePolicy.HEIGHT
     private const val MARGIN = 40f
 
-    fun clipOverlay(title: String?, lowerThird: String?): Bitmap {
+    /** Stand der Zuschauer-Abstimmung für die Einblendung oben rechts. */
+    data class PollView(val titles: List<String>, val counts: List<Int>, val skipCount: Int, val skipNeeded: Int, val note: String = "")
+
+    fun clipOverlay(title: String?, lowerThird: String?, poll: PollView? = null): Bitmap {
         val bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        if (!title.isNullOrBlank()) drawBox(canvas, title, 34f, top = MARGIN, fromBottom = false, maxLines = 2, bold = true)
+        if (!title.isNullOrBlank()) drawBox(canvas, title, 34f, top = MARGIN, fromBottom = false, maxLines = 2, bold = true, maxBoxWidth = if (poll != null) W - 2 * MARGIN - POLL_W - 20f else null)
         if (!lowerThird.isNullOrBlank()) drawBox(canvas, lowerThird, 22f, top = MARGIN, fromBottom = true, maxLines = 2, bold = false)
+        if (poll != null && poll.titles.isNotEmpty()) drawPoll(canvas, poll)
         return bitmap
+    }
+
+    private const val POLL_W = 400f
+
+    private fun drawPoll(canvas: Canvas, poll: PollView) {
+        val pad = 14f
+        val left = W - MARGIN - POLL_W
+        val head = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(200, 250, 114); textSize = 22f; typeface = Typeface.DEFAULT_BOLD }
+        val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 20f }
+        val small = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(203, 213, 225); textSize = 16f }
+        val rowH = 30f
+        val total = poll.counts.sum().coerceAtLeast(1)
+        val height = pad * 2 + 30f + poll.titles.size * rowH + 26f + (if (poll.note.isNotBlank()) 24f else 0f)
+        canvas.drawRoundRect(RectF(left, MARGIN, left + POLL_W, MARGIN + height), 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(190, 0, 0, 0) })
+        var y = MARGIN + pad + 22f
+        canvas.drawText("Was kommt als Nächstes?", left + pad, y, head)
+        y += 10f
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(110, 200, 250, 114) }
+        poll.titles.forEachIndexed { index, t ->
+            val count = poll.counts.getOrElse(index) { 0 }
+            val top = y + 4f
+            val barW = (POLL_W - 2 * pad) * count / total
+            if (count > 0) canvas.drawRoundRect(RectF(left + pad, top, left + pad + barW, top + rowH - 4f), 6f, 6f, barPaint)
+            val label = TextUtils.ellipsize("${index + 1}  $t", body, POLL_W - 2 * pad - 50f, TextUtils.TruncateAt.END).toString()
+            canvas.drawText(label, left + pad + 6f, top + rowH - 11f, body)
+            val countText = count.toString()
+            canvas.drawText(countText, left + POLL_W - pad - body.measureText(countText) - 4f, top + rowH - 11f, body)
+            y += rowH
+        }
+        y += 22f
+        canvas.drawText("Tippe 1–${poll.titles.size} in den Chat · !skip: ${poll.skipCount}/${poll.skipNeeded}", left + pad, y, small)
+        if (poll.note.isNotBlank()) {
+            y += 24f
+            canvas.drawText(TextUtils.ellipsize(poll.note, small, POLL_W - 2 * pad, TextUtils.TruncateAt.END).toString(), left + pad, y, small)
+        }
     }
 
     fun bumper(fromTopic: String, toTopic: String): Bitmap {
@@ -56,12 +95,12 @@ object LiveOverlayRenderer {
         return bitmap
     }
 
-    private fun drawBox(canvas: Canvas, text: String, size: Float, top: Float, fromBottom: Boolean, maxLines: Int, bold: Boolean) {
+    private fun drawBox(canvas: Canvas, text: String, size: Float, top: Float, fromBottom: Boolean, maxLines: Int, bold: Boolean, maxBoxWidth: Float? = null) {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE; textSize = size; typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
         val padding = 14f
-        val maxWidth = (W - 2 * MARGIN - 2 * padding).toInt()
+        val maxWidth = ((maxBoxWidth ?: (W - 2 * MARGIN)) - 2 * padding).toInt()
         val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, maxWidth)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setMaxLines(maxLines)

@@ -1,0 +1,187 @@
+package com.quoterbackflip.nighttv.live
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/** Einstellungen für das Mitlesen des Chats (keine Zugangsdaten nötig – nur Kanalnamen). */
+data class ChatSettings(
+    val pollEnabled: Boolean = true,
+    val twitchChannel: String = "",
+    /** Kick-Kanalname (z. B. „meinkanal“) oder direkt die Chatroom-ID (nur Ziffern). */
+    val kickChannel: String = ""
+)
+
+class ChatSettingsStore(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("chat_prefs", Context.MODE_PRIVATE)
+
+    fun load() = ChatSettings(
+        pollEnabled = prefs.getBoolean("pollEnabled", true),
+        twitchChannel = prefs.getString("twitchChannel", "").orEmpty(),
+        kickChannel = prefs.getString("kickChannel", "").orEmpty()
+    )
+
+    fun save(settings: ChatSettings) {
+        prefs.edit()
+            .putBoolean("pollEnabled", settings.pollEnabled)
+            .putString("twitchChannel", normalizeChannel(settings.twitchChannel))
+            .putString("kickChannel", normalizeChannel(settings.kickChannel))
+            .apply()
+    }
+
+    companion object {
+        /** Akzeptiert auch „https://twitch.tv/name“, „kick.com/name“ oder „#name“. */
+        fun normalizeChannel(raw: String): String =
+            raw.trim().substringAfterLast('/').removePrefix("#").removePrefix("@").lowercase()
+                .filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)
+    }
+}
+
+/**
+ * Liest den Chat von Twitch (anonymes IRC über WebSocket) und Kick (öffentlicher Pusher-Kanal) mit.
+ * Es wird nichts in den Chat geschrieben. Nachrichten kommen auf dem Main-Thread an.
+ */
+class ChatBridge(
+    private val onMessage: (platform: String, user: String, text: String) -> Unit,
+    private val onStatus: (String) -> Unit
+) {
+    private val main = Handler(Looper.getMainLooper())
+    private val client = OkHttpClient.Builder()
+        .pingInterval(30, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+    private var twitch: WebSocket? = null
+    private var kick: WebSocket? = null
+    private var running = false
+    private var generation = 0
+    private var settings = ChatSettings()
+
+    fun start(chat: ChatSettings) {
+        stop()
+        running = true
+        generation += 1
+        settings = chat
+        if (chat.twitchChannel.isNotBlank()) connectTwitch(chat.twitchChannel)
+        if (chat.kickChannel.isNotBlank()) connectKick(chat.kickChannel)
+        if (chat.twitchChannel.isBlank() && chat.kickChannel.isBlank()) status("Chat: kein Kanal eingetragen – Abstimmung nur im Bild sichtbar.")
+    }
+
+    fun stop() {
+        running = false
+        main.removeCallbacksAndMessages(null)
+        twitch?.close(1000, null); twitch = null
+        kick?.close(1000, null); kick = null
+    }
+
+    // ---- Twitch ------------------------------------------------------------------
+    private fun connectTwitch(channel: String) {
+        val request = Request.Builder().url("wss://irc-ws.chat.twitch.tv:443").build()
+        twitch = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send("PASS SCHMOOPIIE")
+                webSocket.send("NICK justinfan${(10000..99999).random()}")
+                webSocket.send("JOIN #$channel")
+                status("Twitch-Chat: verbunden mit #$channel")
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                text.split("\r\n").filter(String::isNotBlank).forEach { line ->
+                    if (line.startsWith("PING")) { webSocket.send(line.replaceFirst("PING", "PONG")); return@forEach }
+                    parseTwitch(line)?.let { (user, msg) -> deliver("twitch", user, msg) }
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                status("Twitch-Chat getrennt (${t.message ?: "Fehler"}) – neuer Versuch in 15 s")
+                retry { if (settings.twitchChannel.isNotBlank()) connectTwitch(settings.twitchChannel) }
+            }
+        })
+    }
+
+    // ---- Kick --------------------------------------------------------------------
+    private fun connectKick(channel: String) {
+        if (channel.all(Char::isDigit)) { openKick(channel); return }
+        // Kanalname → Chatroom-ID. Kick blockiert das manchmal (Cloudflare); dann hilft die Ziffern-ID.
+        val token = generation
+        Thread {
+            val id = runCatching {
+                val request = Request.Builder()
+                    .url("https://kick.com/api/v2/channels/$channel")
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    check(response.isSuccessful) { "HTTP ${response.code}" }
+                    JSONObject(response.body?.string().orEmpty()).optJSONObject("chatroom")?.optLong("id")?.takeIf { it > 0 }?.toString()
+                }
+            }
+            main.post {
+                if (!running || token != generation) return@post
+                val chatroomId = id.getOrNull()
+                if (chatroomId != null) openKick(chatroomId)
+                else status("Kick-Chat: Chatroom-ID zu „$channel“ nicht abrufbar (${id.exceptionOrNull()?.message ?: "keine ID"}). Trag die Chatroom-ID als Zahl ein.")
+            }
+        }.start()
+    }
+
+    private fun openKick(chatroomId: String) {
+        val request = Request.Builder().url(KICK_PUSHER_URL).build()
+        kick = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val envelope = runCatching { JSONObject(text) }.getOrNull() ?: return
+                when (envelope.optString("event")) {
+                    "pusher:connection_established" -> {
+                        val sub = JSONObject().put("event", "pusher:subscribe")
+                            .put("data", JSONObject().put("auth", "").put("channel", "chatrooms.$chatroomId.v2"))
+                        webSocket.send(sub.toString())
+                    }
+                    "pusher_internal:subscription_succeeded" -> status("Kick-Chat: verbunden (Chatroom $chatroomId)")
+                    "pusher:ping" -> webSocket.send("{\"event\":\"pusher:pong\",\"data\":{}}")
+                    "App\\Events\\ChatMessageEvent" -> {
+                        val data = runCatching { JSONObject(envelope.optString("data")) }.getOrNull() ?: return
+                        val user = data.optJSONObject("sender")?.optString("username").orEmpty()
+                        deliver("kick", user, data.optString("content"))
+                    }
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                status("Kick-Chat getrennt (${t.message ?: "Fehler"}) – neuer Versuch in 15 s")
+                retry { openKick(chatroomId) }
+            }
+        })
+    }
+
+    private fun deliver(platform: String, user: String, text: String) {
+        if (user.isBlank() || text.isBlank()) return
+        main.post { if (running) onMessage(platform, user, text.take(200)) }
+    }
+
+    private fun status(text: String) = main.post { if (running) onStatus(text) }
+
+    private fun retry(block: () -> Unit) = main.postDelayed({ if (running) block() }, 15_000)
+
+    companion object {
+        /** Öffentlicher Pusher-Schlüssel, den kick.com selbst im Browser verwendet. */
+        private const val KICK_PUSHER_URL =
+            "wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0&flash=false"
+
+        /** „:name!name@name.tmi.twitch.tv PRIVMSG #kanal :text“ → (name, text) */
+        fun parseTwitch(line: String): Pair<String, String>? {
+            val raw = if (line.startsWith("@")) line.substringAfter(' ') else line
+            if (!raw.startsWith(":")) return null
+            val parts = raw.split(' ', limit = 4)
+            if (parts.size < 4 || parts[1] != "PRIVMSG") return null
+            val user = parts[0].removePrefix(":").substringBefore('!')
+            val text = parts[3].removePrefix(":")
+            return if (user.isBlank()) null else user to text
+        }
+    }
+}

@@ -1395,6 +1395,7 @@ private fun BroadcastMobileTab(
     onRemoveFromSendList: (MediaItem) -> Unit
 ) {
     var autoPlayOnNext by remember(initialAutoPlay) { mutableStateOf(initialAutoPlay) }
+    var listMode by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
         if (playlist.isEmpty()) {
@@ -1418,6 +1419,29 @@ private fun BroadcastMobileTab(
 
         val safeIndex = currentIndex.coerceIn(0, playlist.lastIndex)
         val activeItem = playlist[safeIndex]
+
+        // Umschalter: „Sendeliste“ zeigt nur die Liste über die ganze Höhe – zum Durchsehen und Aussortieren.
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            FilterChip(selected = !listMode, onClick = { listMode = false }, label = { Text("Player", maxLines = 1) })
+            FilterChip(selected = listMode, onClick = { listMode = true }, label = { Text("Sendeliste (${playlist.size})", maxLines = 1) })
+        }
+        if (listMode) {
+            Text("Vorschau-Player pausiert in dieser Ansicht. Eine laufende Live-Sendung läuft weiter.", fontSize = 11.sp, color = Color(0xFF94A3B8))
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().weight(1f)
+            ) {
+                items(playlist, key = { it.id }) { item ->
+                    SendListRow(
+                        item,
+                        isPlaying = item.id == activeItem.id,
+                        onSelect = { listMode = false; onSelectIndex(playlist.indexOf(item)) },
+                        onRemove = { onRemoveFromSendList(item) }
+                    )
+                }
+            }
+            return
+        }
         val nextIndex = if (playlist.size > 1) {
             if (shuffleEnabled) (playlist.indices - safeIndex).random() else (safeIndex + 1) % playlist.size
         } else null
@@ -1551,36 +1575,30 @@ private fun BroadcastMobileTab(
                 Text("Sendeliste · ${playlist.size} Videos", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Color(0xFFCBD5E1))
             }
             items(playlist, key = { it.id }) { item ->
-                val isPlaying = item.id == activeItem.id
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isPlaying) Color(0xFF1B2438) else Color(0xFF131926)
-                    ),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isPlaying) Color(0xFFF59E0B) else Color(0x22FFFFFF)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onSelectIndex(playlist.indexOf(item)) }
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.padding(12.dp).fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.title, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text("${item.source} · ${item.durationSeconds / 60} Min.", fontSize = 11.sp, color = Color(0xFF94A3B8))
-                        }
-                        OutlinedButton(
-                            onClick = { onRemoveFromSendList(item) },
-                            modifier = Modifier.heightIn(min = 40.dp)
-                        ) {
-                            Text("Raus", maxLines = 1)
-                        }
-                    }
-                }
+                SendListRow(item, isPlaying = item.id == activeItem.id, onSelect = { onSelectIndex(playlist.indexOf(item)) }, onRemove = { onRemoveFromSendList(item) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun SendListRow(item: MediaItem, isPlaying: Boolean, onSelect: () -> Unit, onRemove: () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = if (isPlaying) Color(0xFF1B2438) else Color(0xFF131926)),
+        border = BorderStroke(1.dp, if (isPlaying) Color(0xFFF59E0B) else Color(0x22FFFFFF)),
+        modifier = Modifier.fillMaxWidth().clickable { onSelect() }
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(item.title, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("${item.source} · ${item.durationSeconds / 60} Min.", fontSize = 11.sp, color = Color(0xFF94A3B8))
+            }
+            OutlinedButton(onClick = onRemove, modifier = Modifier.heightIn(min = 40.dp)) {
+                Text("Raus", maxLines = 1)
             }
         }
     }
