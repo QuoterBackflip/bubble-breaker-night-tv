@@ -30,6 +30,10 @@ Technik: Der lokale Server rendert jeden Clip per ffmpeg in Echtzeit und leitet 
 
 Grenzen: Zwischen zwei Clips entsteht eine kurze Ladepause, während ffmpeg die nächste Quelle öffnet. Bei Twitch und Kick gleichzeitig verdoppelt sich die Upload-Bandbreite (Standard 3.000 kbit/s Video + 160 kbit/s Audio je Ziel). Ob gleichzeitiges Senden auf beiden Plattformen erlaubt ist, regeln deren aktuelle Nutzungsbedingungen.
 
+## Android-App: Debug-APK installieren und Daten sichern
+
+Jeder CI-Lauf (GitHub → Actions → Lauf → Artifacts) liefert `night-tv-debug-apk`. Die APKs sind mit einem festen Schlüssel signiert (`android/signing/`), deshalb installiert Android neue Builds als Update und Bibliothek, Sendeliste und Einstellungen bleiben erhalten. Voraussetzung ist das Repository-Secret `NIGHTTV_KEYSTORE_PASSWORD`. Unter **Status → Sicherung** lassen sich Kandidaten, Bibliothek, Sendeliste, Prüfungen und Ausschlüsse als JSON-Datei exportieren und wieder importieren (gesicherte Einträge ersetzen gleiche Einträge, der Rest bleibt). Streamschlüssel und Twitch-Verknüpfung werden bewusst nicht gesichert.
+
 ## EUscreen und Open Images
 
 EUscreen selbst ist kein geeigneter automatisierter Adapter: Die Website-Nutzungsbedingungen beschränken ihre Nutzung auf persönliche, nichtkommerzielle Zwecke und untersagen die systematische Wiederverwendung von Datenbankinhalten ohne vorherige schriftliche Zustimmung. Öffentlich-rechtliche Herkunft allein bedeutet keine freie Lizenz.

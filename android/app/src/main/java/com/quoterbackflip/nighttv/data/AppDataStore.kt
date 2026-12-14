@@ -72,6 +72,31 @@ class AppDataStore(context: Context) {
         }
     }
 
+    /** Sicherung als JSON-Text (ohne Streamschlüssel oder Konto-Zugänge). */
+    fun exportBackup(items: List<MediaItem>, rejectedKeys: Set<String>, exportedAt: String): String =
+        JSONObject().apply {
+            put("format", BackupPolicy.FORMAT)
+            put("version", BackupPolicy.VERSION)
+            put("exportedAt", exportedAt)
+            put("catalog", JSONArray().apply { items.forEach { put(it.toJson()) } })
+            put("rejectedKeys", JSONArray(rejectedKeys.sorted()))
+        }.toString(2)
+
+    /** Liest eine Sicherung; wirft IllegalArgumentException mit verständlicher Meldung. */
+    fun parseBackup(text: String): CatalogBackup {
+        val json = runCatching { JSONObject(text) }.getOrNull()
+            ?: throw IllegalArgumentException("Die Datei ist keine gültige Night-TV-Sicherung.")
+        require(json.optString("format") == BackupPolicy.FORMAT) { "Die Datei ist keine Night-TV-Sicherung." }
+        require(json.optInt("version", 0) in 1..BackupPolicy.VERSION) { "Diese Sicherung stammt aus einer neueren App-Version." }
+        val catalogJson = json.optJSONArray("catalog") ?: JSONArray()
+        val items = (0 until catalogJson.length()).mapNotNull { index ->
+            runCatching { catalogJson.getJSONObject(index).toMediaItem() }.getOrNull()
+        }
+        val rejectedJson = json.optJSONArray("rejectedKeys") ?: JSONArray()
+        val rejected = (0 until rejectedJson.length()).mapNotNull { rejectedJson.optString(it).takeIf(String::isNotBlank) }.toSet()
+        return CatalogBackup(items, rejected, json.optString("exportedAt"))
+    }
+
     private fun writeAtomically(file: AtomicFile, contents: String) {
         var stream: java.io.FileOutputStream? = null
         try {

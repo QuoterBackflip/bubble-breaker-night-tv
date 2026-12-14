@@ -87,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.quoterbackflip.nighttv.data.AppDataStore
+import com.quoterbackflip.nighttv.data.BackupPolicy
 import com.quoterbackflip.nighttv.data.DiagnosticsLogger
 import com.quoterbackflip.nighttv.data.DiscoveryAdapters
 import com.quoterbackflip.nighttv.data.NetworkMonitor
@@ -104,9 +105,11 @@ import com.quoterbackflip.nighttv.model.VideoTypeOption
 import com.quoterbackflip.nighttv.model.WorkflowArea
 import com.quoterbackflip.nighttv.playback.NightPlaybackService
 import com.quoterbackflip.nighttv.playback.NotificationPermissionPolicy
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.util.UUID
 
@@ -266,6 +269,51 @@ fun NightTvApp() {
     fun persistRejected(next: Set<String>) {
         rejectedKeys = next
         dataStore.saveRejectedKeys(next)
+    }
+
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val snapshotCatalog = catalog
+        val snapshotRejected = rejectedKeys
+        scope.launch {
+            statusMessage = runCatching {
+                withContext(Dispatchers.IO) {
+                    val text = dataStore.exportBackup(snapshotCatalog, snapshotRejected, Instant.now().toString())
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                        ?: error("Zieldatei konnte nicht geöffnet werden.")
+                }
+                diagnosticsLogger.log("BACKUP", "Sicherung exportiert", "items=${snapshotCatalog.size}")
+                "Sicherung gespeichert: ${snapshotCatalog.size} Einträge, ${snapshotRejected.size} Ausschlüsse."
+            }.getOrElse { "Sicherung fehlgeschlagen: ${it.message ?: "unbekannter Fehler"}" }
+        }
+    }
+
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                        val buffer = input.readNBytesCompat(BackupPolicy.MAX_BYTES + 1)
+                        require(buffer.size <= BackupPolicy.MAX_BYTES) { "Die Datei ist zu groß für eine Sicherung." }
+                        buffer
+                    } ?: error("Datei konnte nicht geöffnet werden.")
+                    dataStore.parseBackup(String(bytes, Charsets.UTF_8))
+                }
+            }.onSuccess { backup ->
+                val result = BackupPolicy.merge(catalog, rejectedKeys, backup)
+                persistCatalog(result.catalog)
+                persistRejected(result.rejectedKeys)
+                diagnosticsLogger.log("BACKUP", "Sicherung importiert", "added=${result.added}, replaced=${result.replaced}")
+                statusMessage = "Sicherung eingespielt: ${result.added} neu, ${result.replaced} aktualisiert."
+            }.onFailure {
+                statusMessage = "Import fehlgeschlagen: ${it.message ?: "unbekannter Fehler"}"
+            }
+        }
     }
 
     fun cancelSearch() {
@@ -693,6 +741,8 @@ fun NightTvApp() {
                                 statusMessage = "Ereignislog konnte nicht exportiert werden."
                             }
                         },
+                        onExportBackup = { backupExportLauncher.launch(BackupPolicy.fileName(Instant.now().toString())) },
+                        onImportBackup = { backupImportLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
                         onClearRejected = {
                             persistRejected(emptySet())
                             statusMessage = "Liste ausgeschlossener Treffer zurückgesetzt."
@@ -1553,6 +1603,8 @@ private fun SourcesStatusMobileTab(
     rejectedCount: Int,
     diagnosticsLogger: DiagnosticsLogger,
     onExportLogs: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     onClearRejected: () -> Unit
 ) {
     val (logLines, logBytes) = remember(catalog.size, rejectedCount) { diagnosticsLogger.getLogStats() }
@@ -1593,6 +1645,24 @@ private fun SourcesStatusMobileTab(
                         }
                         OutlinedButton(onClick = onExportLogs, modifier = Modifier.heightIn(min = 44.dp)) {
                             Text("Ereignislog exportieren")
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text("Sicherung", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text(
+                        "Kandidaten, Bibliothek, Sendeliste, Prüfungen und Ausschlüsse als Datei sichern – z. B. vor einer Neuinstallation. " +
+                            "Beim Import ersetzen gesicherte Einträge gleiche Einträge, alles andere bleibt. " +
+                            "Streamschlüssel und Twitch-Verknüpfung werden nicht gesichert. Nur eigene Sicherungen importieren.",
+                        fontSize = 11.sp,
+                        color = Color(0xFF94A3B8)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onExportBackup, modifier = Modifier.heightIn(min = 44.dp)) {
+                            Text("Exportieren")
+                        }
+                        OutlinedButton(onClick = onImportBackup, modifier = Modifier.heightIn(min = 44.dp)) {
+                            Text("Importieren")
                         }
                     }
                     if (rejectedCount > 0) {
@@ -1644,4 +1714,18 @@ private fun CheckLine(label: String, checked: Boolean, onChange: (Boolean) -> Un
         Checkbox(checked = checked, onCheckedChange = onChange)
         Text(text = label, fontSize = 13.sp, color = Color(0xFFE2E8F0))
     }
+}
+
+/** InputStream.readNBytes gibt es erst ab API 33; minSdk ist 26. */
+private fun java.io.InputStream.readNBytesCompat(limit: Long): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    while (total < limit) {
+        val read = read(buffer, 0, minOf(buffer.size.toLong(), limit - total).toInt())
+        if (read < 0) break
+        out.write(buffer, 0, read)
+        total += read
+    }
+    return out.toByteArray()
 }

@@ -26,3 +26,5 @@ coverage/
 # OS and diagnostic files
 .DS_Store
 *.log
+# Verschlüsselter CI-Debug-Schlüssel (Passwort nur als GitHub-Secret), siehe android/signing/README.md
+!android/signing/nighttv-ci.p12

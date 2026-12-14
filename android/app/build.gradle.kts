@@ -13,11 +13,34 @@ android {
         applicationId = "com.quoterbackflip.nighttv"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
+        // In der CI steigt die Versionsnummer mit jedem Lauf, damit jede APK ein Update ist.
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
         versionName = "0.1.0"
     }
 
+    // Fester Signaturschlüssel für Debug-APKs aus der CI: Nur mit gleichem Schlüssel installiert
+    // Android eine neue APK als Update, ohne die App-Daten (Bibliothek) zu löschen.
+    // Der Schlüsselspeicher ist verschlüsselt; das Passwort kommt aus dem GitHub-Secret
+    // NIGHTTV_KEYSTORE_PASSWORD. Fehlt es (z. B. lokal), gilt der normale Debug-Schlüssel.
+    val ciKeystore = rootProject.file("signing/nighttv-ci.p12")
+    val ciKeystorePassword = System.getenv("NIGHTTV_KEYSTORE_PASSWORD").orEmpty()
+    val useCiSigning = ciKeystorePassword.isNotBlank() && ciKeystore.exists()
+    if (useCiSigning) {
+        signingConfigs {
+            create("nightTvCi") {
+                storeFile = ciKeystore
+                storeType = "PKCS12"
+                storePassword = ciKeystorePassword
+                keyAlias = "nighttv"
+                keyPassword = ciKeystorePassword
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (useCiSigning) signingConfig = signingConfigs.getByName("nightTvCi")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
