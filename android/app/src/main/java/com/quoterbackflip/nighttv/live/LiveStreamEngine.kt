@@ -94,6 +94,11 @@ object LiveStreamEngine {
     private var clipLowerThird: String? = null
     private var titleVisible = false
     private var pollNote = ""
+    private var inClip = false
+
+    // Begrüßungs-Bot
+    private var greeter: ChatGreeter? = null
+    private var greetingName: String? = null
 
     fun start(
         context: Context,
@@ -148,7 +153,10 @@ object LiveStreamEngine {
             }
             LiveStreamService.start(context.applicationContext, "LIVE · ${ready.joinToString(" + ") { it.id.label }}")
             pollEnabled = chatSettings.pollEnabled
-            if (pollEnabled) {
+            greeter = if (chatSettings.greetEnabled) ChatGreeter(ignoredNames = setOf(chatSettings.twitchChannel, chatSettings.kickChannel)) else null
+            greetingName = null
+            if (greeter != null) scheduleGreetingCheck(token)
+            if (pollEnabled || greeter != null) {
                 chat = ChatBridge(
                     onMessage = { platform, user, text -> if (token == generation) onChatMessage(platform, user, text) },
                     onStatus = { line -> if (token == generation) appendLog(line) }
@@ -236,6 +244,7 @@ object LiveStreamEngine {
         val exo = player ?: return
         main.removeCallbacksAndMessages(OVERLAY_TOKEN)
         refreshPending = false
+        inClip = false
         val approved = loadApproved(context)
         val chosen = poll?.winner()?.takeIf { winner -> approved.any { it.id == winner.id } }
         poll = null
@@ -288,6 +297,7 @@ object LiveStreamEngine {
         ) else null
         clipTitle = item.title
         clipLowerThird = lowerThird
+        inClip = true
         titleVisible = true
         pollNote = ""
         poll = if (pollEnabled) newPoll(item.id) else null
@@ -307,10 +317,10 @@ object LiveStreamEngine {
     }
 
     private fun renderClipOverlay() {
-        if (!_status.value.isActive) return
+        if (!_status.value.isActive || !inClip) return
         val p = poll
         val view = p?.let { LiveOverlayRenderer.PollView(it.options.map { o -> o.title }, it.counts, it.skipCount, it.neededSkips, pollNote) }
-        showOverlay(LiveOverlayRenderer.clipOverlay(if (titleVisible) clipTitle else null, clipLowerThird, view))
+        showOverlay(LiveOverlayRenderer.clipOverlay(if (titleVisible) clipTitle else null, clipLowerThird, view, greetingName))
         _status.value = _status.value.copy(
             pollLine = if (p == null) "" else p.options.mapIndexed { i, o -> "${i + 1}: ${p.counts[i]}× ${o.title.take(30)}" }.joinToString(" · ") + " · skip ${p.skipCount}/${p.neededSkips}"
         )
@@ -318,6 +328,7 @@ object LiveStreamEngine {
 
     private fun onChatMessage(platform: String, user: String, text: String) {
         if (!_status.value.isActive) return
+        if (greeter?.onChatter(platform, user) == true) appendLog("Neu im Chat: $user ($platform)")
         val p = poll ?: return
         when (val result = p.handle("$platform:$user", text)) {
             is ChatPoll.Result.Voted -> {
@@ -334,6 +345,23 @@ object LiveStreamEngine {
             }
             ChatPoll.Result.Ignored -> Unit
         }
+    }
+
+    /** Prüft alle 15 s, ob ein neuer Zuschauer begrüßt werden soll (höchstens alle 5 Minuten). */
+    private fun scheduleGreetingCheck(token: Int) {
+        main.postDelayed({
+            if (token != generation || !_status.value.isActive) return@postDelayed
+            val name = if (inClip && greetingName == null) greeter?.due(System.currentTimeMillis()) else null
+            if (name != null) {
+                greetingName = name
+                appendLog("Begrüßt: $name")
+                renderClipOverlay()
+                main.postDelayed({
+                    if (token == generation) { greetingName = null; renderClipOverlay() }
+                }, GREETING_SHOW_MS)
+            }
+            scheduleGreetingCheck(token)
+        }, 15_000)
     }
 
     /** Höchstens zweimal pro Sekunde neu zeichnen, auch wenn viele gleichzeitig abstimmen. */
@@ -407,6 +435,9 @@ object LiveStreamEngine {
         refreshPending = false
         chat?.stop(); chat = null
         poll = null
+        greeter = null
+        greetingName = null
+        inClip = false
         val multi = stream
         stream = null
         overlay = null
@@ -433,4 +464,5 @@ object LiveStreamEngine {
     }
 
     private val OVERLAY_TOKEN = Any()
+    private const val GREETING_SHOW_MS = 10_000L
 }

@@ -24,13 +24,30 @@ object LiveOverlayRenderer {
     /** Stand der Zuschauer-Abstimmung für die Einblendung oben rechts. */
     data class PollView(val titles: List<String>, val counts: List<Int>, val skipCount: Int, val skipNeeded: Int, val note: String = "")
 
-    fun clipOverlay(title: String?, lowerThird: String?, poll: PollView? = null): Bitmap {
+    fun clipOverlay(title: String?, lowerThird: String?, poll: PollView? = null, greeting: String? = null): Bitmap {
         val bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         if (!title.isNullOrBlank()) drawBox(canvas, title, 34f, top = MARGIN, fromBottom = false, maxLines = 2, bold = true, maxBoxWidth = if (poll != null) W - 2 * MARGIN - POLL_W - 20f else null)
         if (!lowerThird.isNullOrBlank()) drawBox(canvas, lowerThird, 22f, top = MARGIN, fromBottom = true, maxLines = 2, bold = false)
         if (poll != null && poll.titles.isNotEmpty()) drawPoll(canvas, poll)
+        if (!greeting.isNullOrBlank()) drawGreeting(canvas, greeting)
         return bitmap
+    }
+
+    /** Begrüßung unten rechts, oberhalb der Bauchbinde. */
+    private fun drawGreeting(canvas: Canvas, name: String) {
+        val pad = 16f
+        val head = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(200, 250, 114); textSize = 20f; typeface = Typeface.DEFAULT_BOLD }
+        val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 30f; typeface = Typeface.DEFAULT_BOLD }
+        val line = TextUtils.ellipsize("Willkommen, $name!", body, 520f, TextUtils.TruncateAt.END).toString()
+        val width = maxOf(body.measureText(line), head.measureText("NEU IM NIGHT-TV")) + 2 * pad
+        val height = 84f
+        val right = W - MARGIN
+        val bottom = H - MARGIN - 110f
+        canvas.drawRoundRect(RectF(right - width, bottom - height, right, bottom), 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 0, 0, 0) })
+        canvas.drawRect(right - width, bottom - height, right - width + 6f, bottom, Paint().apply { color = Color.rgb(200, 250, 114) })
+        canvas.drawText("NEU IM NIGHT-TV", right - width + pad, bottom - height + pad + 18f, head)
+        canvas.drawText(line, right - width + pad, bottom - pad, body)
     }
 
     private const val POLL_W = 400f

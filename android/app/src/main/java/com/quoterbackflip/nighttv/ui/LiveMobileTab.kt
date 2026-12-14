@@ -233,6 +233,12 @@ fun LiveMobileTab(
                         chatSettings = chatSettings.copy(pollEnabled = checked); chatStore.save(chatSettings)
                     })
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Begrüßungs-Bot (neuester Zuschauer, max. alle 5 Min.)", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = chatSettings.greetEnabled, enabled = !active, onCheckedChange = { checked ->
+                        chatSettings = chatSettings.copy(greetEnabled = checked); chatStore.save(chatSettings)
+                    })
+                }
                 OutlinedTextField(
                     value = chatSettings.twitchChannel,
                     onValueChange = { chatSettings = chatSettings.copy(twitchChannel = it) },
@@ -252,6 +258,7 @@ fun LiveMobileTab(
                 Text(
                     "Im Sendebild steht oben rechts, welche drei Videos als Nächstes zur Wahl stehen. Zuschauer tippen 1, 2 oder 3 in den Chat; " +
                         "das Video mit den meisten Stimmen läuft danach. Mit !skip von zwei Zuschauern wird der laufende Clip übersprungen. " +
+                        "Der Begrüßungs-Bot zeigt höchstens alle 5 Minuten „Willkommen, Name!“ im Bild – für die Person, die zuletzt zum ersten Mal geschrieben hat. " +
                         "Der Chat wird nur gelesen, die App schreibt nichts hinein. Falls Kick den Kanalnamen blockiert, trag die Chatroom-ID (nur Ziffern) ein.",
                     fontSize = 11.sp,
                     color = Color(0xFF94A3B8)

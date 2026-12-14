@@ -14,6 +14,8 @@ import java.util.concurrent.TimeUnit
 /** Einstellungen für das Mitlesen des Chats (keine Zugangsdaten nötig – nur Kanalnamen). */
 data class ChatSettings(
     val pollEnabled: Boolean = true,
+    /** Begrüßungs-Bot: neuen Zuschauer höchstens alle 5 Minuten im Bild willkommen heißen. */
+    val greetEnabled: Boolean = true,
     val twitchChannel: String = "",
     /** Kick-Kanalname (z. B. „meinkanal“) oder direkt die Chatroom-ID (nur Ziffern). */
     val kickChannel: String = ""
@@ -24,6 +26,7 @@ class ChatSettingsStore(context: Context) {
 
     fun load() = ChatSettings(
         pollEnabled = prefs.getBoolean("pollEnabled", true),
+        greetEnabled = prefs.getBoolean("greetEnabled", true),
         twitchChannel = prefs.getString("twitchChannel", "").orEmpty(),
         kickChannel = prefs.getString("kickChannel", "").orEmpty()
     )
@@ -31,6 +34,7 @@ class ChatSettingsStore(context: Context) {
     fun save(settings: ChatSettings) {
         prefs.edit()
             .putBoolean("pollEnabled", settings.pollEnabled)
+            .putBoolean("greetEnabled", settings.greetEnabled)
             .putString("twitchChannel", normalizeChannel(settings.twitchChannel))
             .putString("kickChannel", normalizeChannel(settings.kickChannel))
             .apply()
