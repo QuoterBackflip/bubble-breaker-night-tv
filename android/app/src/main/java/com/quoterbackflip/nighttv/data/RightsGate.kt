@@ -19,7 +19,8 @@ object RightsGate {
         "videos.trom.tf",
         "video.liberta.vip"
     )
-    private val videoExtensions = Regex("\\.(mp4|webm|ogv|ogg|m4v)$", RegexOption.IGNORE_CASE)
+    // Kein .ogv/.ogg: Theora kann der Android-Player (ExoPlayer) nicht abspielen.
+    private val videoExtensions = Regex("\\.(mp4|webm|m4v)$", RegexOption.IGNORE_CASE)
 
     fun normalizeHttps(value: String): String {
         val uri = parse(value.trim()) ?: return ""

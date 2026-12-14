@@ -67,7 +67,11 @@ fun QuickReviewScreen(
             return@Column
         }
 
-        VideoPlayerBox(streamUrl = RightsGate.resolvePlayableStreamUrl(item), streamTitle = item.title, autoPlay = false)
+        val previewUrl = RightsGate.resolvePlayableStreamUrl(item)
+        VideoPlayerBox(streamUrl = previewUrl, streamTitle = item.title, autoPlay = false)
+        if (previewUrl.isBlank()) {
+            Text("Dieses Video hat keine Datei, die am Handy läuft (z. B. altes .ogv-Format). Kann nicht gesendet werden – bitte ablehnen.", fontSize = 12.sp, color = Color(0xFFFCA5A5))
+        }
 
         Column(
             modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),

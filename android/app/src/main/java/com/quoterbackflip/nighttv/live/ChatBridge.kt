@@ -78,6 +78,12 @@ class ChatBridge(
         .pingInterval(30, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
+    // Kick (Pusher) antwortet nicht auf WebSocket-Pings – darum ein eigener Client ohne Ping
+    // und stattdessen Pusher-eigene Pings („pusher:ping“) plus Wächter.
+    private val kickClient = OkHttpClient.Builder()
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+    private var kickLastMessageAt = 0L
     private var twitch: WebSocket? = null
     private var kick: WebSocket? = null
     private var running = false
@@ -153,12 +159,21 @@ class ChatBridge(
     }
 
     private fun openKick(chatroomId: String) {
-        val request = Request.Builder().url(KICK_PUSHER_URL).build()
-        kick = client.newWebSocket(request, object : WebSocketListener() {
+        val request = Request.Builder()
+            .url(KICK_PUSHER_URL)
+            .header("Origin", "https://kick.com")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
+            .build()
+        val token = generation
+        kickLastMessageAt = System.currentTimeMillis()
+        kick = kickClient.newWebSocket(request, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
+                kickLastMessageAt = System.currentTimeMillis()
                 val envelope = runCatching { JSONObject(text) }.getOrNull() ?: return
                 when (envelope.optString("event")) {
+                    "pusher:error" -> status("Kick-Chat meldet Fehler: ${envelope.optString("data").take(120)}")
                     "pusher:connection_established" -> {
+                        status("Kick-Chat: Verbindung steht, abonniere Chatroom $chatroomId …")
                         val sub = JSONObject().put("event", "pusher:subscribe")
                             .put("data", JSONObject().put("auth", "").put("channel", "chatrooms.$chatroomId.v2"))
                         webSocket.send(sub.toString())
@@ -174,10 +189,29 @@ class ChatBridge(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket != kick) return
                 status("Kick-Chat getrennt (${t.message ?: "Fehler"}) – neuer Versuch in 15 s")
                 retry { openKick(chatroomId) }
             }
         })
+        scheduleKickKeepAlive(chatroomId, token)
+    }
+
+    /** Alle 60 s ein Pusher-Ping; kommt 150 s lang gar nichts zurück, neu verbinden. */
+    private fun scheduleKickKeepAlive(chatroomId: String, token: Int) {
+        main.postDelayed({
+            if (!running || token != generation) return@postDelayed
+            val socket = kick ?: return@postDelayed
+            if (System.currentTimeMillis() - kickLastMessageAt > 150_000) {
+                status("Kick-Chat: keine Antwort mehr – verbinde neu")
+                socket.cancel()
+                kick = null
+                openKick(chatroomId)
+                return@postDelayed
+            }
+            socket.send("{\"event\":\"pusher:ping\",\"data\":{}}")
+            scheduleKickKeepAlive(chatroomId, token)
+        }, 60_000)
     }
 
     private fun deliver(platform: String, user: String, text: String) {

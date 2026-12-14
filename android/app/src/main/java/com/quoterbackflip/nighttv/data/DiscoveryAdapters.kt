@@ -63,7 +63,7 @@ class DiscoveryAdapters {
         }
         val url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search" +
             "&gsrnamespace=6&gsrsearch=${enc(searchTerm)}&gsrlimit=${(limit * 3).coerceIn(1, 50)}" +
-            "&prop=imageinfo%7Cvideoinfo&iiprop=url%7Cmime%7Csize%7Cwidth%7Cheight%7Cmetadata%7Cextmetadata%7Cmediatype&viprop=duration%7Csize%7Cmime&origin=*"
+            "&prop=imageinfo%7Cvideoinfo&iiprop=url%7Cmime%7Csize%7Cwidth%7Cheight%7Cmetadata%7Cextmetadata%7Cmediatype&viprop=duration%7Csize%7Cmime%7Cderivatives&origin=*"
         val pages = getJson(url).optJSONObject("query")?.optJSONArray("pages") ?: JSONArray()
         val targetProvider = if (ccRestreamOnly) ProviderId.COMMONS_CC else ProviderId.COMMONS
         return (0 until pages.length()).mapNotNull { i ->
@@ -72,8 +72,14 @@ class DiscoveryAdapters {
             val meta = info.optJSONObject("extmetadata") ?: JSONObject()
             val metadata = info.optJSONObject("metadata") ?: JSONObject()
             val title = clean(page.optString("title").removePrefix("File:"))
-            val direct = info.optString("url")
-            if (!RightsGate.isSafeMediaUrl(targetProvider, direct)) return@mapNotNull null
+            // Commons-Originale sind oft Theora (.ogv) oder hochbitratige WebM – das kann der Handy-Player nicht.
+            // Darum die von Wikimedia umgewandelten Fassungen nehmen (MP4/H.264, sonst VP9/VP8-WebM bis 720p).
+            val derivatives = page.optJSONArray("videoinfo")?.optJSONObject(0)?.optJSONArray("derivatives")
+            val playable = commonsPlayable(derivatives, targetProvider)
+            val original = info.optString("url")
+            val originalOk = RightsGate.isSafeMediaUrl(targetProvider, original) &&
+                !original.endsWith(".ogv", true) && !original.endsWith(".ogg", true)
+            val direct = playable?.url ?: if (originalOk) original else return@mapNotNull null
             val duration = number(info.opt("duration")).toLong().takeIf { it > 0 } ?: parseDuration(meta.optJSONObject("Duration")?.optString("value") ?: "")
             if (duration <= 0 || duration > 150 * 60) return@mapNotNull null
             val licenseName = meta.value("LicenseShortName")
@@ -85,7 +91,11 @@ class DiscoveryAdapters {
             if (ccRestreamOnly && licenseId.isBlank()) return@mapNotNull null
             val size = number(info.opt("size")).toLong().takeIf { it > 0 }
             val bitrate = size?.let { it * 8 / duration } ?: 0L
-            val fileSources = if (bitrate in 1..5_000_000) listOf(DirectSource(direct, "Original", bitrate, info.optInt("width"), info.optInt("height"))) else emptyList()
+            val fileSources = when {
+                playable != null -> listOf(playable)
+                bitrate in 1..5_000_000 -> listOf(DirectSource(direct, "Original", bitrate, info.optInt("width"), info.optInt("height")))
+                else -> emptyList()
+            }
             val wikiTitle = page.optString("title").replace(" ", "_")
             DiscoveryHit(
                 externalKey = "${if (ccRestreamOnly) "commons-cc" else "commons"}:${page.optString("pageid")}",
@@ -451,6 +461,29 @@ class DiscoveryAdapters {
 
     /** Pfadsegment kodieren: URLEncoder macht aus Leerzeichen "+", das in URL-Pfaden kein Leerzeichen ist. */
     private fun encPath(value: String): String = enc(value).replace("+", "%20")
+
+    /** Beste abspielbare Commons-Umwandlung: MP4 (H.264) vor VP9 vor VP8, höchstens 720p. */
+    private fun commonsPlayable(derivatives: JSONArray?, provider: ProviderId): DirectSource? {
+        if (derivatives == null) return null
+        val list = (0 until derivatives.length()).mapNotNull { derivatives.optJSONObject(it) }
+            .map { d ->
+                val src = d.optString("src").replaceFirst("http://", "https://")
+                val type = d.optString("type").lowercase()
+                val height = d.optInt("height").takeIf { it > 0 } ?: Regex("\\.(\\d{3,4})p\\.").find(src)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val rank = when {
+                    type.contains("mp4") || src.endsWith(".mp4", true) -> 0
+                    type.contains("vp9") || src.contains(".vp9.") -> 1
+                    type.contains("webm") || src.endsWith(".webm", true) -> 2
+                    else -> 9
+                }
+                Triple(d, src, rank to height)
+            }
+            .filter { (_, src, rh) -> rh.first < 9 && rh.second in 1..720 && RightsGate.isSafeMediaUrl(provider, src) }
+            .sortedWith(compareBy({ it.third.first }, { -it.third.second }))
+        val (d, src, rh) = list.firstOrNull() ?: return null
+        val bandwidth = d.optLong("bandwidth").takeIf { it > 0 } ?: 1_500_000L
+        return DirectSource(src, "Commons ${rh.second}p", bandwidth.coerceAtMost(5_000_000L), d.optInt("width"), rh.second)
+    }
 
     /** archive.org liefert "length" als Sekunden ("1234.5") oder als "HH:MM:SS" / "MM:SS". */
     internal fun archiveSeconds(value: Any?): Double {
