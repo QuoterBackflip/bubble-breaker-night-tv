@@ -235,6 +235,12 @@ fun LiveMobileTab(
                         settings = settings.copy(phoneAudio = checked); store.save(settings)
                     })
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Bild füllen (4:3-Videos ohne schwarze Ränder, oben/unten wird etwas abgeschnitten)", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = settings.fillScreen, enabled = !active, onCheckedChange = { checked ->
+                        settings = settings.copy(fillScreen = checked); store.save(settings)
+                    })
+                }
                 Button(onClick = { saveSettings() }, enabled = !active) { Text("Ziele speichern") }
                 Spacer(Modifier.height(2.dp))
                 Text(

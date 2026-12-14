@@ -13,8 +13,22 @@ android {
         applicationId = "com.quoterbackflip.nighttv"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // Jeder GitHub-Build bekommt eine höhere Versionsnummer, damit Updates sauber drüber installieren.
+        val runNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toIntOrNull() ?: 0
+        versionCode = 1000 + runNumber
+        versionName = "1.0.$runNumber"
+    }
+
+    // Fester Debug-Schlüssel im Repo: Vorher hat jeder GitHub-Build mit einem neuen Zufallsschlüssel
+    // signiert. Dann meldet Android „Paket steht im Konflikt“ und man muss deinstallieren (Daten weg).
+    // Nur für Debug-Builds zum Selbst-Installieren gedacht, nicht für den Play Store.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("nighttv-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {

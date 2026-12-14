@@ -13,9 +13,19 @@ class LivePolicyTest {
     }
 
     @Test
+    fun kickEndpointIsRepairedForOldSavedAddress() {
+        val kick = LiveDestinationSettings(LiveDestinationId.KICK, true, "rtmps://abc.global-contribute.live-video.net/", "sk_us-west-2_ABCdef123")
+        assertEquals("rtmps://abc.global-contribute.live-video.net:443/app/sk_us-west-2_ABCdef123", kick.endpoint)
+    }
+
+    @Test
     fun ingestUrlAcceptsOnlyRtmpWithoutCredentials() {
         assertEquals("rtmp://live.twitch.tv/app", LivePolicy.normalizeIngestUrl(" rtmp://live.twitch.tv/app/ "))
-        assertEquals("rtmps://abc.global-contribute.live-video.net/app", LivePolicy.normalizeIngestUrl("rtmps://abc.global-contribute.live-video.net/app"))
+        assertEquals("rtmps://abc.global-contribute.live-video.net:443/app", LivePolicy.normalizeIngestUrl("rtmps://abc.global-contribute.live-video.net/app"))
+        // Kick-Dashboard-Varianten: ohne /app, ohne Port, mit Schrägstrich, rtmp statt rtmps
+        assertEquals("rtmps://abc.global-contribute.live-video.net:443/app", LivePolicy.normalizeIngestUrl("rtmps://abc.global-contribute.live-video.net/"))
+        assertEquals("rtmps://abc.global-contribute.live-video.net:443/app", LivePolicy.normalizeIngestUrl("rtmps://abc.global-contribute.live-video.net:443/app/"))
+        assertEquals("rtmps://abc.global-contribute.live-video.net:443/app", LivePolicy.normalizeIngestUrl("rtmp://abc.global-contribute.live-video.net"))
         assertEquals("", LivePolicy.normalizeIngestUrl("  "))
         assertRejected { LivePolicy.normalizeIngestUrl("https://twitch.tv/app") }
         assertRejected { LivePolicy.normalizeIngestUrl("rtmp://user:pw@host/app") }

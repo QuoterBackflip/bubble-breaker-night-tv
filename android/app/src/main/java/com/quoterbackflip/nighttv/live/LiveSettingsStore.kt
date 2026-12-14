@@ -29,7 +29,8 @@ class LiveSettingsStore(context: Context) {
             )
         },
         videoKbps = LivePolicy.clampVideoKbps(prefs.getInt("videoKbps", LivePolicy.DEFAULT_VIDEO_KBPS)),
-        phoneAudio = prefs.getBoolean("phoneAudio", false)
+        phoneAudio = prefs.getBoolean("phoneAudio", false),
+        fillScreen = prefs.getBoolean("fillScreen", true)
     )
 
     fun save(settings: LiveSettings) {
@@ -42,6 +43,7 @@ class LiveSettingsStore(context: Context) {
         }
         editor.putInt("videoKbps", LivePolicy.clampVideoKbps(settings.videoKbps))
         editor.putBoolean("phoneAudio", settings.phoneAudio)
+        editor.putBoolean("fillScreen", settings.fillScreen)
         editor.apply()
     }
 

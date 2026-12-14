@@ -5,7 +5,7 @@ import java.net.URI
 /** Ziele für die Live-Sendung. Server-Adresse und Streamschlüssel kommen aus den Plattform-Dashboards. */
 enum class LiveDestinationId(val label: String, val defaultIngestUrl: String) {
     TWITCH("Twitch", "rtmp://live.twitch.tv/app"),
-    KICK("Kick", "")
+    KICK("Kick", "rtmps://fa723fc1b171.global-contribute.live-video.net:443/app")
 }
 
 data class LiveDestinationSettings(
@@ -15,13 +15,17 @@ data class LiveDestinationSettings(
     val streamKey: String = ""
 ) {
     val isReady: Boolean get() = enabled && ingestUrl.isNotBlank() && streamKey.isNotBlank()
-    val endpoint: String get() = "${ingestUrl.trimEnd('/')}/$streamKey"
+    /** Auch alte, vor dem Kick-Fix gespeicherte Adressen werden hier nachträglich korrigiert. */
+    val effectiveIngestUrl: String get() = runCatching { LivePolicy.normalizeIngestUrl(ingestUrl) }.getOrDefault(ingestUrl.trim())
+    val endpoint: String get() = "${effectiveIngestUrl.trimEnd('/')}/$streamKey"
 }
 
 data class LiveSettings(
     val destinations: List<LiveDestinationSettings> = LiveDestinationId.entries.map { LiveDestinationSettings(it) },
     val videoKbps: Int = LivePolicy.DEFAULT_VIDEO_KBPS,
-    val phoneAudio: Boolean = false
+    val phoneAudio: Boolean = false,
+    /** Bild füllen: Videos in anderem Format (z. B. 4:3) werden auf 16:9 zugeschnitten statt schwarzer Ränder. */
+    val fillScreen: Boolean = true
 ) {
     fun destination(id: LiveDestinationId) = destinations.first { it.id == id }
     val ready: List<LiveDestinationSettings> get() = destinations.filter { it.isReady }
@@ -54,8 +58,20 @@ object LivePolicy {
         require(uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null) {
             "Die Server-Adresse darf keine Zugangsdaten, Parameter oder Anker enthalten."
         }
+        val host = uri.host.lowercase()
+        // Kick läuft über Amazon IVS (*.live-video.net). Das Dashboard zeigt die Adresse oft ohne
+        // Port und ohne „/app“. Ohne „/app“ landet der Streamschlüssel als App-Name beim Server,
+        // die Verbindung sieht „verbunden“ aus, aber Kick zeigt nie „live“. Deshalb hier ergänzen.
+        if (host.endsWith(".live-video.net")) {
+            val segments = uri.rawPath.orEmpty().split('/').filter { it.isNotBlank() }
+            val app = segments.firstOrNull()?.takeIf { it.equals("app", ignoreCase = true) } ?: "app"
+            return "rtmps://$host:443/$app"
+        }
         return text.trimEnd('/')
     }
+
+    /** Lesbare Form ohne Schlüssel, damit man im Log sieht, wohin gesendet wird. */
+    fun describeEndpoint(ingestUrl: String): String = ingestUrl.trimEnd('/') + "/••••"
 
     fun normalizeStreamKey(value: String): String {
         val text = value.trim()
