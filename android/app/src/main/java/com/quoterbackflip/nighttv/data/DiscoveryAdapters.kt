@@ -15,7 +15,13 @@ import java.nio.charset.StandardCharsets
 
 /** Android equivalents of the project's discovery adapters. Every result remains a blocked candidate. */
 class DiscoveryAdapters {
-    val surpriseTopics = listOf("space", "ocean", "nature", "history", "animation", "science", "documentary")
+    val surpriseTopics = listOf(
+        "space", "ocean", "nature", "history", "animation", "science", "documentary",
+        "moon", "rocket", "mars", "earth", "weather", "volcano", "city", "train", "car", "airplane",
+        "industry", "factory", "food", "cooking", "travel", "music", "dance", "sport", "education",
+        "technology", "computer", "robot", "medicine", "animals", "birds", "sea", "desert", "winter",
+        "newsreel", "1950s", "1960s", "cartoon", "film", "experiment", "physics", "chemistry", "art"
+    )
 
     private enum class ArchiveScope {
         GENERAL,
@@ -429,9 +435,11 @@ class DiscoveryAdapters {
         val extension = file.optString("name").substringAfterLast('.', "").lowercase()
         val format = file.optString("format").lowercase()
         return when {
+            // Nur Formate, die der Player am Handy sicher kann. Unbekannte MP4-Originale
+            // (oft MPEG-2/HEVC/kaputte Container) sind der Hauptgrund für „spielt nicht ab“.
             extension in setOf("mp4", "m4v") && (format.contains("h.264") || format.contains("512kb")) -> 0
-            extension in setOf("mp4", "m4v") -> 1
-            extension == "webm" -> 2
+            extension in setOf("mp4", "m4v") && format == "mpeg4" -> 1
+            extension == "webm" && (format.contains("webm") || format.contains("vp8") || format.contains("vp9")) -> 2
             else -> Int.MAX_VALUE
         }
     }

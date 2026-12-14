@@ -268,6 +268,44 @@ fun NightTvApp() {
         dataStore.saveRejectedKeys(next)
     }
 
+    // ---- Auto-Vorrat: sucht im Hintergrund (solange die App läuft) neue Kandidaten ----
+    val uiPrefs = remember(context) { context.getSharedPreferences("ui_prefs", android.content.Context.MODE_PRIVATE) }
+    var autoRefill by remember { mutableStateOf(uiPrefs.getBoolean("autoRefill", false)) }
+    var autoRefillInfo by remember { mutableStateOf("") }
+    LaunchedEffect(autoRefill) {
+        uiPrefs.edit().putBoolean("autoRefill", autoRefill).apply()
+        while (autoRefill) {
+            val waiting = catalog.count { it.workflowArea == WorkflowArea.REVIEW }
+            if (waiting >= AUTO_REFILL_TARGET) {
+                autoRefillInfo = "Vorrat voll ($waiting Kandidaten warten auf Prüfung)."
+            } else if (!networkMonitor.isOnline()) {
+                autoRefillInfo = "Vorrat: offline, neuer Versuch später."
+            } else if (searchJob == null) {
+                val topic = adapters.surpriseTopics.random()
+                autoRefillInfo = "Vorrat sucht gerade: „$topic“ …"
+                var added = 0
+                for (provider in activeProviders.toList()) {
+                    if (!autoRefill) break
+                    val outcome = adapters.searchProvider(provider, topic, limit = 15)
+                    val known = catalog.map { it.externalKey }.toSet() + rejectedKeys
+                    val fresh = outcome.hits.filter {
+                        !it.discoveryOnly && it.externalKey !in known && it.directMediaUrl.isNotBlank()
+                    }.distinctBy { it.externalKey }
+                    if (fresh.isNotEmpty()) {
+                        persistCatalog(catalog + fresh.map { candidateFromHit(it) })
+                        added += fresh.size
+                    }
+                    if (catalog.count { it.workflowArea == WorkflowArea.REVIEW } >= AUTO_REFILL_TARGET) break
+                }
+                val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(java.util.Date())
+                autoRefillInfo = "Vorrat $time: $added neue Kandidaten zu „$topic“. Nächste Runde in ${AUTO_REFILL_INTERVAL_MS / 60_000} Min."
+                diagnosticsLogger.log("AUTO_REFILL", "Vorrat aufgefüllt", "topic=$topic, added=$added")
+            }
+            delay(AUTO_REFILL_INTERVAL_MS)
+        }
+        if (!autoRefill) autoRefillInfo = ""
+    }
+
     fun cancelSearch() {
         searchJob?.cancel()
         searchJob = null
@@ -558,30 +596,12 @@ fun NightTvApp() {
                         onCancelSearch = { cancelSearch() },
                         outcomes = sourceOutcomes,
                         hits = discoveryHits,
+                        autoRefill = autoRefill,
+                        autoRefillInfo = autoRefillInfo,
+                        onToggleAutoRefill = { autoRefill = it },
                         onStageHit = { hit ->
                             if (hit.discoveryOnly || hit.alreadyStagedOrRejected) return@DiscoveryMobileTab
-                            val newItem = MediaItem(
-                                id = UUID.randomUUID().toString(),
-                                externalKey = hit.externalKey,
-                                title = hit.title,
-                                provider = hit.provider,
-                                source = hit.sourceLabel,
-                                videoType = hit.videoType,
-                                status = ApprovalStatus.CANDIDATE,
-                                workflowArea = WorkflowArea.REVIEW,
-                                redistribution = false,
-                                durationSeconds = hit.durationSeconds,
-                                originalPageUrl = hit.originalPageUrl,
-                                directMediaUrl = hit.directMediaUrl,
-                                directSources = hit.directSources,
-                                licenseId = hit.licenseId,
-                                licenseName = hit.licenseName,
-                                licenseUrl = hit.licenseUrl,
-                                rightsEvidenceUrl = hit.rightsEvidenceUrl,
-                                rightsHolder = hit.rightsHolder,
-                                noDerivatives = hit.noDerivatives,
-                                safeStreamNote = hit.safeStreamWarning
-                            )
+                            val newItem = candidateFromHit(hit)
                             persistCatalog(catalog + newItem)
                             discoveryHits = discoveryHits.map {
                                 if (it.externalKey == hit.externalKey) it.copy(alreadyStagedOrRejected = true) else it
@@ -722,6 +742,9 @@ private fun DiscoveryMobileTab(
     onCancelSearch: () -> Unit,
     outcomes: List<SourceFetchOutcome>,
     hits: List<DiscoveryHit>,
+    autoRefill: Boolean,
+    autoRefillInfo: String,
+    onToggleAutoRefill: (Boolean) -> Unit,
     onStageHit: (DiscoveryHit) -> Unit,
     onRejectHit: (DiscoveryHit) -> Unit
 ) {
@@ -737,6 +760,27 @@ private fun DiscoveryMobileTab(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(bottom = 16.dp)
     ) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Vorrat automatisch auffüllen", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Sucht alle ${AUTO_REFILL_INTERVAL_MS / 60_000} Min. ein Zufallsthema über die gewählten Quellen und legt neue Treffer als Prüfkandidaten ab (bis $AUTO_REFILL_TARGET). Freigeben musst du weiter selbst.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Switch(checked = autoRefill, onCheckedChange = onToggleAutoRefill)
+                    }
+                    if (autoRefillInfo.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(autoRefillInfo, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
         item {
             OutlinedTextField(
                 value = searchQuery,
@@ -1645,3 +1689,31 @@ private fun CheckLine(label: String, checked: Boolean, onChange: (Boolean) -> Un
         Text(text = label, fontSize = 13.sp, color = Color(0xFFE2E8F0))
     }
 }
+
+
+/** Treffer als gesperrten Prüfkandidaten anlegen (manuell oder durch den Auto-Vorrat). */
+internal fun candidateFromHit(hit: DiscoveryHit): MediaItem = MediaItem(
+    id = UUID.randomUUID().toString(),
+    externalKey = hit.externalKey,
+    title = hit.title,
+    provider = hit.provider,
+    source = hit.sourceLabel,
+    videoType = hit.videoType,
+    status = ApprovalStatus.CANDIDATE,
+    workflowArea = WorkflowArea.REVIEW,
+    redistribution = false,
+    durationSeconds = hit.durationSeconds,
+    originalPageUrl = hit.originalPageUrl,
+    directMediaUrl = hit.directMediaUrl,
+    directSources = hit.directSources,
+    licenseId = hit.licenseId,
+    licenseName = hit.licenseName,
+    licenseUrl = hit.licenseUrl,
+    rightsEvidenceUrl = hit.rightsEvidenceUrl,
+    rightsHolder = hit.rightsHolder,
+    noDerivatives = hit.noDerivatives,
+    safeStreamNote = hit.safeStreamWarning
+)
+
+private const val AUTO_REFILL_TARGET = 60
+private const val AUTO_REFILL_INTERVAL_MS = 20L * 60_000L
