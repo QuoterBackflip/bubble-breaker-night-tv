@@ -160,6 +160,28 @@
         <form id="live-settings-form" class="live-destinations" autocomplete="off">
           <fieldset class="live-destination" data-destination="twitch">
             <legend>Twitch</legend>
+            <div class="twitch-account">
+              <p id="twitch-account-state" class="muted">Kein Twitch-Konto verknüpft.</p>
+              <label>Client-ID deiner Twitch-Anwendung<input id="twitch-client-id" maxlength="40" placeholder="z. B. abcd1234…" spellcheck="false" autocomplete="off"></label>
+              <div class="live-inline-actions">
+                <button id="twitch-client-save" class="button button-quiet" type="button">Client-ID speichern</button>
+                <button id="twitch-connect" class="button button-quiet" type="button">Mit Twitch verbinden</button>
+                <button id="twitch-disconnect" class="button button-quiet" type="button" hidden>Trennen</button>
+              </div>
+              <div id="twitch-device" class="twitch-device" hidden>
+                <p>Öffne <a id="twitch-verify-link" href="https://www.twitch.tv/activate" target="_blank" rel="noopener noreferrer">twitch.tv/activate</a>, melde dich an und gib diesen Code ein:</p>
+                <p class="twitch-code" id="twitch-user-code">—</p>
+                <button id="twitch-cancel" class="button button-quiet" type="button">Abbrechen</button>
+              </div>
+              <details class="twitch-help"><summary>So bekommst du eine Client-ID</summary>
+                <ol>
+                  <li>Auf <b>dev.twitch.tv/console/apps</b> mit deinem Twitch-Konto anmelden (Zwei-Faktor-Anmeldung muss aktiv sein).</li>
+                  <li>„Deine Anwendung registrieren“: beliebiger Name, OAuth-Redirect-URL <code>http://localhost</code>, Kategorie „Broadcaster Suite“, Client-Typ <b>Öffentlich</b>.</li>
+                  <li>Die angezeigte Client-ID hier eintragen. Ein Client-Secret wird nicht gebraucht.</li>
+                </ol>
+                <p class="muted">Die App fragt nur die Berechtigung „Streamschlüssel lesen“ an. Nach dem Verbinden wird der Schlüssel automatisch eingetragen und vor jedem „Live gehen“ aufgefrischt.</p>
+              </details>
+            </div>
             <label class="check-row"><input name="enabled" type="checkbox"><span>An Twitch senden</span></label>
             <label>Server-Adresse<input name="ingestUrl" maxlength="300" placeholder="rtmp://live.twitch.tv/app" spellcheck="false"></label>
             <label>Streamschlüssel <small class="live-key-state"></small><input name="streamKey" type="password" maxlength="256" placeholder="aus dem Twitch-Creator-Dashboard" autocomplete="new-password" spellcheck="false"></label>

@@ -2137,3 +2137,12 @@ footer {
 .live-log { font-family: var(--mono); font-size: 12px; color: var(--muted); max-height: 240px; overflow: auto; }
 .live-destinations > .live-bitrate, .live-destinations > .v2-toolbar { grid-column: 1 / -1; align-self: start; }
 .live-bitrate input { min-height: var(--touch-min); height: auto; }
+.twitch-account { display: grid; gap: 8px; padding: 10px; border: 1px dashed var(--line); border-radius: 8px; }
+.live-inline-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.twitch-device { display: grid; gap: 6px; padding: 10px; border-radius: 8px; background: #111218; }
+.twitch-code { font-family: var(--mono); font-size: 28px; letter-spacing: 4px; color: var(--lime); margin: 0; }
+.twitch-help ol { margin: 6px 0 6px 18px; padding: 0; font-size: 12px; color: var(--muted); }
+#twitch-account-state.linked { color: var(--lime); }
+.live-destination { align-content: start; }
+.twitch-help summary { font-size: 13px; cursor: pointer; }
+.twitch-device p:not(.twitch-code) { font-size: 13px; margin: 0; }

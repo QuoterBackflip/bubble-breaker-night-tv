@@ -9,6 +9,7 @@ const skipButton = $("#live-skip");
 const confirmRights = $("#live-confirm-rights");
 let pollTimer = null;
 let lastStatus = "idle";
+let twitchPending = false;
 
 async function api(path, body) {
   const response = await fetch(path, body === undefined ? { cache: "no-store" } : {
@@ -63,10 +64,36 @@ function renderStatus(status) {
   log.replaceChildren(...(status.log || []).slice(-30).reverse().map(line => { const li = document.createElement("li"); li.textContent = line; return li; }));
 }
 
+function renderTwitchAccount(account) {
+  if (!account) return;
+  const state = $("#twitch-account-state");
+  const clientInput = $("#twitch-client-id");
+  if (document.activeElement !== clientInput) clientInput.value = account.clientId || "";
+  state.classList.toggle("linked", account.linked);
+  state.classList.toggle("error", Boolean(account.error));
+  state.textContent = account.error ? account.error
+    : account.linked ? `Verknüpft mit Twitch-Konto „${account.displayName || account.login}“. Der Streamschlüssel wird automatisch geholt.`
+    : account.clientId ? "Kein Twitch-Konto verknüpft. Du kannst verbinden oder den Schlüssel unten selbst eintragen."
+    : "Kein Twitch-Konto verknüpft. Für die Verknüpfung brauchst du eine Client-ID (siehe Anleitung).";
+  $("#twitch-connect").hidden = account.linked || Boolean(account.pending);
+  $("#twitch-disconnect").hidden = !account.linked;
+  const device = $("#twitch-device");
+  device.hidden = !account.pending;
+  if (account.pending) {
+    $("#twitch-user-code").textContent = account.pending.userCode;
+    $("#twitch-verify-link").href = account.pending.verificationUri || "https://www.twitch.tv/activate";
+  }
+  const wasPending = twitchPending;
+  twitchPending = Boolean(account.pending);
+  if (wasPending && !twitchPending) schedule();
+}
+
 async function refresh() {
   try {
     const payload = await api("/api/live");
-    if (!pollTimer || lastStatus !== payload.status.status) renderSettings(payload.settings);
+    const linkFinished = twitchPending && !payload.twitchAccount?.pending;
+    if (!pollTimer || lastStatus !== payload.status.status || linkFinished) renderSettings(payload.settings);
+    renderTwitchAccount(payload.twitchAccount);
     renderStatus(payload.status);
     const ffmpegNote = $("#live-ffmpeg");
     ffmpegNote.textContent = payload.ffmpeg.available
@@ -80,7 +107,7 @@ async function refresh() {
 
 function schedule() {
   clearTimeout(pollTimer);
-  pollTimer = setTimeout(async () => { await refresh(); schedule(); }, ["live", "starting"].includes(lastStatus) ? 3000 : 15000);
+  pollTimer = setTimeout(async () => { await refresh(); schedule(); }, twitchPending ? 2000 : ["live", "starting"].includes(lastStatus) ? 3000 : 15000);
 }
 
 form.addEventListener("submit", async event => {
@@ -107,6 +134,27 @@ form.querySelectorAll(".live-clear-key").forEach(button => button.addEventListen
     renderSettings(payload.settings);
   } catch (error) { statusLine.textContent = error.message; statusLine.classList.add("error"); }
 }));
+
+async function twitchAction(path, body = {}) {
+  try {
+    const payload = await api(path, body);
+    if (payload.settings) renderSettings(payload.settings);
+    renderTwitchAccount(payload.twitchAccount);
+    schedule();
+    return payload;
+  } catch (error) { statusLine.textContent = error.message; statusLine.classList.add("error"); return null; }
+}
+$("#twitch-client-save").addEventListener("click", () => twitchAction("/api/live/twitch/client-id", { clientId: $("#twitch-client-id").value }));
+$("#twitch-connect").addEventListener("click", async () => {
+  const clientId = $("#twitch-client-id").value.trim();
+  if (clientId) { const saved = await twitchAction("/api/live/twitch/client-id", { clientId }); if (!saved) return; }
+  const payload = await twitchAction("/api/live/twitch/connect");
+  if (payload?.twitchAccount?.pending?.verificationUri) window.open(payload.twitchAccount.pending.verificationUri, "_blank", "noopener");
+});
+$("#twitch-cancel").addEventListener("click", () => twitchAction("/api/live/twitch/cancel"));
+$("#twitch-disconnect").addEventListener("click", () => {
+  if (confirm("Twitch-Konto trennen? Der Zugriff wird widerrufen und der gespeicherte Twitch-Schlüssel gelöscht.")) twitchAction("/api/live/twitch/disconnect");
+});
 
 startButton.addEventListener("click", async () => {
   if (!confirmRights.checked) { statusLine.textContent = "Bitte bestätige zuerst die Senderechte."; statusLine.classList.add("error"); confirmRights.focus(); return; }

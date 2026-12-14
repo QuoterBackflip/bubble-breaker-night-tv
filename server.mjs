@@ -1,6 +1,6 @@
 import http from "node:http";
 import fs from "node:fs/promises";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync, writeFileSync, chmodSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,7 @@ import { defaultTuvReport, runAllSourceTuvChecks, runSourceTuvCheck, TUV_SOURCES
 import { filterHistoryEntries, HISTORY_KINDS, normalizeHistory, normalizeWatchlist, recordHistoryEntry, resolveItemKey, toggleWatchlistItem } from "./src/user-collections.mjs";
 import { resolvePlaybackPosition } from "./public/playback-sync.mjs";
 import { createLiveStreamManager, defaultLiveSettings, normalizeLiveSettings, publicLiveSettings } from "./src/live-stream.mjs";
+import { createTwitchAuthManager } from "./src/twitch-auth.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.DATA_DIR || path.join(root, "data");
@@ -44,6 +45,7 @@ const nightSchedulePath = path.join(dataDir, "night-schedule.json");
 const broadcastSettingsPath = path.join(dataDir, "broadcast-settings.json");
 const discoveryCursorsPath = path.join(dataDir, "discovery-cursors.json");
 const liveSettingsPath = path.join(dataDir, "live-settings.json");
+const twitchAuthPath = path.join(dataDir, "twitch-auth.json");
 const port = Number(process.env.PORT || 3000);
 const mimeTypes = {
   ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -662,6 +664,27 @@ const liveStream = createLiveStreamManager({
   overlays: () => broadcastSettings,
   settings: () => liveSettings
 });
+// Twitch-Konto (OAuth Device Code Flow). Tokens nur lokal, Dateirechte 600.
+const twitchAuth = createTwitchAuthManager({
+  store: {
+    load() {
+      try { return JSON.parse(readFileSync(twitchAuthPath, "utf8")); } catch { return process.env.TWITCH_CLIENT_ID ? { clientId: process.env.TWITCH_CLIENT_ID.trim() } : null; }
+    },
+    save(account) {
+      writeFileSync(twitchAuthPath, `${JSON.stringify(account || {}, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+      try { chmodSync(twitchAuthPath, 0o600); } catch {}
+    }
+  },
+  async onStreamKey(key) {
+    const twitch = liveSettings.destinations.twitch;
+    if (twitch.streamKey === key && twitch.enabled) return;
+    await saveLiveSettings(normalizeLiveSettings({ destinations: { twitch: { enabled: true, streamKey: key, ingestUrl: twitch.ingestUrl || "rtmp://live.twitch.tv/app" } } }, liveSettings));
+  },
+  async onDisconnect() {
+    await saveLiveSettings(normalizeLiveSettings({ destinations: { twitch: { enabled: false, clearStreamKey: true } } }, liveSettings));
+  }
+});
+
 for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => { liveStream.shutdown(); setTimeout(() => process.exit(0), 300); });
 
 /** Schutz vor fremden Webseiten: Live-Aktionen nur mit JSON und vom eigenen Ursprung. */
@@ -958,7 +981,7 @@ async function handle(req, res) {
     return sendJson(res, 200, { ok: true, ...updated });
   }
   if (url.pathname === "/api/live" && req.method === "GET") {
-    return sendJson(res, 200, { settings: publicLiveSettings(liveSettings), status: liveStream.status(), ffmpeg: await liveStream.checkFfmpeg() });
+    return sendJson(res, 200, { settings: publicLiveSettings(liveSettings), status: liveStream.status(), ffmpeg: await liveStream.checkFfmpeg(), twitchAccount: twitchAuth.status() });
   }
   if (url.pathname.startsWith("/api/live/") && req.method === "POST") {
     if (!isSameOriginJsonRequest(req)) return sendJson(res, 403, { error: "Live-Aktionen sind nur aus der lokalen Oberfläche erlaubt." });
@@ -969,8 +992,19 @@ async function handle(req, res) {
         await saveLiveSettings(normalizeLiveSettings(body, liveSettings));
         return sendJson(res, 200, { settings: publicLiveSettings(liveSettings) });
       }
+      if (url.pathname === "/api/live/twitch/client-id") return sendJson(res, 200, { twitchAccount: await twitchAuth.setClientId(body?.clientId), settings: publicLiveSettings(liveSettings) });
+      if (url.pathname === "/api/live/twitch/connect") return sendJson(res, 200, { twitchAccount: await twitchAuth.connect() });
+      if (url.pathname === "/api/live/twitch/cancel") return sendJson(res, 200, { twitchAccount: twitchAuth.cancel() });
+      if (url.pathname === "/api/live/twitch/disconnect") {
+        if (["live", "starting"].includes(liveStream.status().status)) return sendJson(res, 409, { error: "Beende zuerst die Live-Sendung." });
+        return sendJson(res, 200, { twitchAccount: await twitchAuth.disconnect(), settings: publicLiveSettings(liveSettings) });
+      }
       if (url.pathname === "/api/live/start") {
         if (body?.confirmRights !== true) return sendJson(res, 400, { error: "Bitte bestätige, dass alle Videos auf der Sendeliste für Twitch und Kick freigegeben sind." });
+        // Verknüpftes Twitch-Konto: aktuellen Streamschlüssel holen (falls er auf Twitch neu erzeugt wurde).
+        if (twitchAuth.status().linked && liveSettings.destinations.twitch.enabled) {
+          await twitchAuth.refreshStreamKey().catch(error => console.warn(`Twitch-Streamschlüssel nicht aufgefrischt: ${error.message}`));
+        }
         return sendJson(res, 200, { status: await liveStream.start() });
       }
       if (url.pathname === "/api/live/stop") return sendJson(res, 200, { status: await liveStream.stop() });

@@ -141,6 +141,13 @@ test("live API masks keys, rejects cross-site requests and needs a rights confir
   assert.equal(state.ffmpeg.available, false);
   assert.equal(state.status.status, "idle");
 
+  assert.equal(state.twitchAccount.linked, false);
+  const badClient = await post("/api/live/twitch/client-id", { clientId: "x y" });
+  assert.equal(badClient.status, 400);
+  const client = await (await post("/api/live/twitch/client-id", { clientId: "abcdefghij0123456789abcd" })).json();
+  assert.equal(client.twitchAccount.clientId, "abcdefghij0123456789abcd");
+  assert.equal((await post("/api/live/twitch/connect", {}, { Origin: "https://evil.example" })).status, 403);
+
   const invalid = await post("/api/live/settings", { destinations: { kick: { ingestUrl: "https://kick.com" } } });
   assert.equal(invalid.status, 400);
   const unconfirmed = await post("/api/live/start", {});
