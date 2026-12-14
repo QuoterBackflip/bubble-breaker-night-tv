@@ -223,7 +223,9 @@ fun NightTvApp() {
     var broadcastIndex by remember { mutableIntStateOf(0) }
     var initialResumePositionMs by remember { mutableLongStateOf(0L) }
     var resumeAutoPlay by remember { mutableStateOf(false) }
-    var shuffleEnabled by remember { mutableStateOf(false) }
+    // Zufall ist Standard, damit nicht jede Sendung mit demselben Video beginnt. Die Wahl wird gemerkt.
+    val shufflePrefs = remember(context) { context.getSharedPreferences("ui_prefs", android.content.Context.MODE_PRIVATE) }
+    var shuffleEnabled by remember { mutableStateOf(shufflePrefs.getBoolean("shuffle", true)) }
     var cleanFeedFullscreen by remember { mutableStateOf(false) }
     var showLowerThirdOverlay by remember { mutableStateOf(true) }
     var bumperEnabled by remember { mutableStateOf(true) }
@@ -664,7 +666,10 @@ fun NightTvApp() {
                         networkMonitor = networkMonitor,
                         diagnosticsLogger = diagnosticsLogger,
                         onPositionSample = { item, posMs, playing -> saveCheckpointSample(item, posMs, playing) },
-                        onToggleShuffle = { shuffleEnabled = !shuffleEnabled },
+                        onToggleShuffle = {
+                            shuffleEnabled = !shuffleEnabled
+                            shufflePrefs.edit().putBoolean("shuffle", shuffleEnabled).apply()
+                        },
                         onToggleLowerThird = { showLowerThirdOverlay = !showLowerThirdOverlay },
                         onToggleBumper = { bumperEnabled = !bumperEnabled },
                         onEnterCleanFeed = { cleanFeedFullscreen = true },

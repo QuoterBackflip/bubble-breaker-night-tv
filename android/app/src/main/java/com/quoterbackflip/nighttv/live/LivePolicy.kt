@@ -23,7 +23,9 @@ data class LiveDestinationSettings(
 data class LiveSettings(
     val destinations: List<LiveDestinationSettings> = LiveDestinationId.entries.map { LiveDestinationSettings(it) },
     val videoKbps: Int = LivePolicy.DEFAULT_VIDEO_KBPS,
-    val phoneAudio: Boolean = false
+    val phoneAudio: Boolean = false,
+    /** Bild füllen: Videos in anderem Format (z. B. 4:3) werden auf 16:9 zugeschnitten statt schwarzer Ränder. */
+    val fillScreen: Boolean = true
 ) {
     fun destination(id: LiveDestinationId) = destinations.first { it.id == id }
     val ready: List<LiveDestinationSettings> get() = destinations.filter { it.isReady }

@@ -115,7 +115,7 @@ object LiveStreamEngine {
 
         try {
             val audioSource = PlayerAudioSource()
-            val exo = buildPlayer(context.applicationContext, audioSource, settings.phoneAudio)
+            val exo = buildPlayer(context.applicationContext, audioSource, settings.phoneAudio, settings.fillScreen)
             player = exo
             val videoSource = PlayerVideoSource { surface -> if (token == generation) attachSurface(surface) }
             val checkers = ready.indices.map { index -> checkerFor(index, token) }.toTypedArray()
@@ -171,7 +171,7 @@ object LiveStreamEngine {
         }
     }
 
-    private fun buildPlayer(context: Context, audioSource: PlayerAudioSource, phoneAudio: Boolean): ExoPlayer {
+    private fun buildPlayer(context: Context, audioSource: PlayerAudioSource, phoneAudio: Boolean, fillScreen: Boolean): ExoPlayer {
         val renderers = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
                 DefaultAudioSink.Builder(context)
@@ -185,7 +185,7 @@ object LiveStreamEngine {
         return ExoPlayer.Builder(context, renderers).build().apply {
             // Lautstärke wirkt erst im AudioTrack; der Stream bekommt den Ton immer.
             volume = if (phoneAudio) 1f else 0f
-            setVideoEffects(listOf(Presentation.createForWidthAndHeight(LivePolicy.WIDTH, LivePolicy.HEIGHT, Presentation.LAYOUT_SCALE_TO_FIT)))
+            setVideoEffects(listOf(Presentation.createForWidthAndHeight(LivePolicy.WIDTH, LivePolicy.HEIGHT, if (fillScreen) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT)))
             addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_ENDED && _status.value.isActive) {
