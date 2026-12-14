@@ -18,8 +18,17 @@ data class ChatSettings(
     val greetEnabled: Boolean = true,
     val twitchChannel: String = "",
     /** Kick-Kanalname (z. B. „meinkanal“) oder direkt die Chatroom-ID (nur Ziffern). */
-    val kickChannel: String = ""
-)
+    val kickChannel: String = "",
+    /** Nachtmodus: Wünsche werden angenommen, aber als „kommt morgen“ angekündigt. */
+    val nightMode: Boolean = true,
+    val nightStartHour: Int = 0,
+    val nightEndHour: Int = 8,
+    /** Auto-Freigabe sicherer Quellen ohne Prüfung – nur für Kick. */
+    val autoApproveKick: Boolean = false
+) {
+    fun isNight(hour: Int): Boolean = nightMode && if (nightStartHour <= nightEndHour) hour in nightStartHour until nightEndHour
+        else hour >= nightStartHour || hour < nightEndHour
+}
 
 class ChatSettingsStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("chat_prefs", Context.MODE_PRIVATE)
@@ -28,7 +37,11 @@ class ChatSettingsStore(context: Context) {
         pollEnabled = prefs.getBoolean("pollEnabled", true),
         greetEnabled = prefs.getBoolean("greetEnabled", true),
         twitchChannel = prefs.getString("twitchChannel", "").orEmpty(),
-        kickChannel = prefs.getString("kickChannel", "").orEmpty()
+        kickChannel = prefs.getString("kickChannel", "").orEmpty(),
+        nightMode = prefs.getBoolean("nightMode", true),
+        nightStartHour = prefs.getInt("nightStartHour", 0).coerceIn(0, 23),
+        nightEndHour = prefs.getInt("nightEndHour", 8).coerceIn(0, 23),
+        autoApproveKick = prefs.getBoolean("autoApproveKick", false)
     )
 
     fun save(settings: ChatSettings) {
@@ -37,6 +50,10 @@ class ChatSettingsStore(context: Context) {
             .putBoolean("greetEnabled", settings.greetEnabled)
             .putString("twitchChannel", normalizeChannel(settings.twitchChannel))
             .putString("kickChannel", normalizeChannel(settings.kickChannel))
+            .putBoolean("nightMode", settings.nightMode)
+            .putInt("nightStartHour", settings.nightStartHour.coerceIn(0, 23))
+            .putInt("nightEndHour", settings.nightEndHour.coerceIn(0, 23))
+            .putBoolean("autoApproveKick", settings.autoApproveKick)
             .apply()
     }
 

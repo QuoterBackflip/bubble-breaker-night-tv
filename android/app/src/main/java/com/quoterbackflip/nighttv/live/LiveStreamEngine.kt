@@ -112,6 +112,7 @@ object LiveStreamEngine {
     private var wishNoteUntil = 0L
     private val lastWishAt = mutableMapOf<String, Long>()
     private var rating: RatingRound? = null
+    private var chatSettingsNow = ChatSettings()
 
     /** Bewertung des gerade beendeten Clips während der ersten 90 s des nächsten. */
     private class RatingRound(val itemId: String, val topic: String, val title: String, val endsAt: Long) {
@@ -131,10 +132,10 @@ object LiveStreamEngine {
         if (_status.value.isActive) return
         val ready = settings.ready
         require(ready.isNotEmpty()) { "Kein Ziel ist eingerichtet. Aktiviere Twitch oder Kick und hinterlege Server-Adresse und Streamschlüssel." }
-        require(loadApproved(context).isNotEmpty()) { "Die Sendeliste enthält keine freigegebenen Videos." }
+        destinations = ready
+        require(loadApproved(context).isNotEmpty()) { "Die Sendeliste enthält keine Videos, die für ${ready.joinToString(" + ") { it.id.label }} freigegeben sind." }
 
         appContext = context.applicationContext
-        destinations = ready
         secrets = ready.map { it.streamKey }
         shuffle = shuffleEnabled
         lowerThirdEnabled = showLowerThird
@@ -175,6 +176,7 @@ object LiveStreamEngine {
             greeter = if (chatSettings.greetEnabled) ChatGreeter(ignoredNames = setOf(chatSettings.twitchChannel, chatSettings.kickChannel)) else null
             greetingName = null
             viewerStore = ViewerStore(context.applicationContext)
+            chatSettingsNow = chatSettings
             blockTopic = ""; playedInBlock.clear(); recentIds.clear(); plannedTopic = null
             upNextText = null; wishNote = null; rating = null; lastWishAt.clear()
             scheduleTick(token)
@@ -258,8 +260,15 @@ object LiveStreamEngine {
         }
     }
 
-    private fun loadApproved(context: Context): List<MediaItem> =
-        AppDataStore(context).loadCatalog().filter { it.workflowArea == WorkflowArea.SEND_LIST && RightsGate.canPlay(it) }
+    /** Nur Videos, die für alle gerade aktiven Plattformen freigegeben sind (Auto-Freigaben gelten nur für Kick). */
+    private fun loadApproved(context: Context): List<MediaItem> {
+        val twitch = destinations.any { it.id == LiveDestinationId.TWITCH }
+        val kick = destinations.any { it.id == LiveDestinationId.KICK }
+        return AppDataStore(context).loadCatalog().filter {
+            it.workflowArea == WorkflowArea.SEND_LIST && RightsGate.canPlay(it) &&
+                com.quoterbackflip.nighttv.data.ApprovalRules.allowedOn(it, twitch, kick)
+        }
+    }
 
     private fun playNext() {
         val context = appContext ?: return
@@ -429,7 +438,14 @@ object LiveStreamEngine {
             if (now - (lastWishAt[key] ?: 0L) < WISH_COOLDOWN_MS) return
             lastWishAt[key] = now
             val added = viewerStore?.addWish(TopicWish(topic, user, platform, now)) == true
-            setWishNote(if (added) "Wunsch notiert: $topic (von $user)" else "„$topic“ steht schon auf der Wunschliste")
+            // Nachts (ohne Auto-Freigabe) prüft niemand – dann ehrlich ankündigen, dass es morgen kommt.
+            val night = chatSettingsNow.isNight(java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY))
+            val later = night && !chatSettingsNow.autoApproveKick
+            setWishNote(when {
+                !added -> "„$topic“ steht schon auf der Wunschliste"
+                later -> "Wunsch notiert: $topic (von $user) – kommt morgen ins Programm"
+                else -> "Wunsch notiert: $topic (von $user) – wird gesucht"
+            })
             if (added) appendLog("Wunsch von $user: $topic")
             scheduleOverlayRefresh()
             return

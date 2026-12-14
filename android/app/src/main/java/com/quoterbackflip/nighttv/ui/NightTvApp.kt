@@ -328,8 +328,24 @@ fun NightTvApp() {
     // ---- Zuschauerwünsche: „!wunsch Thema“ aus dem Chat wird sofort gesucht (unabhängig vom Auto-Vorrat) ----
     val viewerStore = remember(context) { com.quoterbackflip.nighttv.live.ViewerStore(context) }
     var wishInfo by remember { mutableStateOf("") }
+    var quickReview by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
+            // Auto-Freigabe (nur Kick, nur sichere Quellen) – läuft jede Minute über alle wartenden Kandidaten.
+            if (com.quoterbackflip.nighttv.live.ChatSettingsStore(context).load().autoApproveKick) {
+                val now = Instant.now().toString()
+                var autoCount = 0
+                val next = catalog.map { item ->
+                    if (item.workflowArea == WorkflowArea.REVIEW && item.status != ApprovalStatus.APPROVED) {
+                        com.quoterbackflip.nighttv.data.ApprovalRules.autoApprove(item, now)?.also { autoCount += 1 } ?: item
+                    } else item
+                }
+                if (autoCount > 0) {
+                    persistCatalog(next)
+                    diagnosticsLogger.log("AUTO_APPROVE", "Automatisch freigegeben (Kick)", "count=$autoCount")
+                    statusMessage = "$autoCount Videos automatisch für Kick freigegeben und in die Sendeliste gelegt."
+                }
+            }
             val wish = viewerStore.wishes().firstOrNull()
             if (wish != null && searchJob == null && networkMonitor.isOnline()) {
                 wishInfo = "Suche Zuschauerwunsch „${wish.topic}“ von ${wish.user} …"
@@ -676,7 +692,26 @@ fun NightTvApp() {
                         }
                     )
 
-                    1 -> ReviewMobileTab(
+                    1 -> if (quickReview) QuickReviewScreen(
+                        queue = catalog.filter { it.workflowArea == WorkflowArea.REVIEW && it.status != ApprovalStatus.APPROVED },
+                        onApprove = { item, topic, kick, twitch ->
+                            val approvedItem = com.quoterbackflip.nighttv.data.ApprovalRules.quickApprove(
+                                item.copy(genre = com.quoterbackflip.nighttv.live.ProgramPlanner.normalizeTopic(topic)), kick, twitch, Instant.now().toString()
+                            )
+                            if (RightsGate.canPlay(approvedItem)) {
+                                persistCatalog(catalog.map { if (it.id == item.id) approvedItem else it })
+                                statusMessage = "Freigegeben und in der Sendeliste: ${item.title}"
+                            } else {
+                                statusMessage = "„${item.title}“ hat keine abspielbare Datei – bitte ablehnen."
+                            }
+                        },
+                        onReject = { item ->
+                            persistRejected(rejectedKeys + item.externalKey)
+                            persistCatalog(catalog.filterNot { it.id == item.id })
+                        },
+                        onClose = { quickReview = false }
+                    ) else ReviewMobileTab(
+                        onStartQuickReview = { quickReview = true },
                         items = catalog.filter {
                             it.workflowArea == WorkflowArea.REVIEW || it.workflowArea == WorkflowArea.LIBRARY
                         },
@@ -1038,6 +1073,7 @@ private fun DiscoveryMobileTab(
 
 @Composable
 private fun ReviewMobileTab(
+    onStartQuickReview: () -> Unit,
     items: List<MediaItem>,
     allCatalog: List<MediaItem>,
     filter: ReviewFilter,
@@ -1086,6 +1122,14 @@ private fun ReviewMobileTab(
                 fontSize = 11.sp,
                 color = Color(0xFF94A3B8)
             )
+            Spacer(Modifier.height(4.dp))
+            val waiting = items.count { it.status != ApprovalStatus.APPROVED }
+            Button(
+                onClick = onStartQuickReview,
+                enabled = waiting > 0,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC8FA72), contentColor = Color(0xFF0D121C)),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) { Text("Schnellprüfung starten ($waiting)", fontWeight = FontWeight.Bold) }
             Spacer(Modifier.height(4.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ReviewFilter.entries) { f ->
@@ -1377,7 +1421,8 @@ private fun ReviewMobileTab(
                                         VideoTypeOption.MUSIC_VIDEO -> musicRightsOk && visualRightsOk
                                         else -> true
                                     }
-                                    val allChecksPassed = safeReviewed && twitchOk && kickOk && creatorMusicOk &&
+                                    // Mindestens eine Plattform; gesendet wird später nur dorthin, wofür freigegeben ist.
+                                    val allChecksPassed = safeReviewed && (twitchOk || kickOk) && creatorMusicOk &&
                                         mediaTypeOk &&
                                         (!item.noDerivatives || ndChecked) &&
                                         (item.durationSeconds >= 20 * 60 || shortException)

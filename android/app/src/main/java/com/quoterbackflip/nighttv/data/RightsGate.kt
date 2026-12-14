@@ -88,7 +88,7 @@ object RightsGate {
             item.redistribution && runtimeAllowed && !nonCommercial && evidenceUrlOkay &&
             (!item.noDerivatives || review.noDerivativesTermsChecked) &&
             item.contentReview.outcome == "safe" && item.contentReview.reviewedAt.isNotBlank() &&
-            item.contentReview.fullVideoAndAudioReviewed && review.twitch && review.kick &&
+            item.contentReview.fullVideoAndAudioReviewed && (review.twitch || review.kick) &&
             review.creatorAndEmbeddedRightsChecked && review.reviewedAt.isNotBlank() &&
             formatRightsOkay && rightsEvidenceOkay && item.source.isNotBlank() && resolvePlayableStreamUrl(item).isNotBlank()
     }

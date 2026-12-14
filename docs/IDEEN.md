@@ -14,6 +14,11 @@ Arbeitsweise: Code ändern und Ideen sammeln – eine neue APK nur auf ausdrück
 - `!wunsch Thema` → Wunschliste → automatische Suche → Prüfen (★) → nach Freigabe sofort in die Sendeliste, läuft als Nächstes
 - `!top` / `!flop` nach jedem Clip → Beliebtheit pro Video und Thema; beliebte laufen öfter, Hinweis „rausnehmen?“ bei schlechten
 - Thema pro Video im Tab „Prüfen“ einstellbar (Suchbegriff wird automatisch zum Thema)
+- Automatische Themen (18 Themen, TopicTagger) und Videoart-Vorschlag
+- Freigabe pro Plattform: Videos dürfen nur Kick, nur Twitch oder beide; gesendet wird nur, was für alle aktiven Ziele freigegeben ist
+- Schnellprüfung: ein Kandidat pro Bildschirm, Freigeben (Kick / Kick + Twitch), Ablehnen, Später
+- Nachtmodus: Wünsche nachts als „kommt morgen“ ankündigen
+- Auto-Freigabe sicherer Quellen, nur Kick, abschaltbar
 
 ## To-do
 

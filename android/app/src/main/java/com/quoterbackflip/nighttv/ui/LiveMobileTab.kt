@@ -292,6 +292,55 @@ fun LiveMobileTab(
             }
         }
 
+        // --- Automatik: Nachtmodus & Auto-Freigabe ------------------------------------
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
+            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Automatik", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Nachtmodus", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = chatSettings.nightMode, onCheckedChange = { checked ->
+                        chatSettings = chatSettings.copy(nightMode = checked); chatStore.save(chatSettings)
+                    })
+                }
+                if (chatSettings.nightMode) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = chatSettings.nightStartHour.toString(),
+                            onValueChange = { v -> v.filter(Char::isDigit).take(2).toIntOrNull()?.takeIf { it in 0..23 }?.let { chatSettings = chatSettings.copy(nightStartHour = it); chatStore.save(chatSettings) } },
+                            label = { Text("von (Uhr)") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = chatSettings.nightEndHour.toString(),
+                            onValueChange = { v -> v.filter(Char::isDigit).take(2).toIntOrNull()?.takeIf { it in 0..23 }?.let { chatSettings = chatSettings.copy(nightEndHour = it); chatStore.save(chatSettings) } },
+                            label = { Text("bis (Uhr)") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text("Nachts laufen nur freigegebene Videos. Neue Wünsche werden angenommen und im Bild mit „kommt morgen ins Programm“ angekündigt – außer die Auto-Freigabe ist an.", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Auto-Freigabe sicherer Quellen (nur Kick)", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = chatSettings.autoApproveKick, onCheckedChange = { checked ->
+                        chatSettings = chatSettings.copy(autoApproveKick = checked); chatStore.save(chatSettings)
+                    })
+                }
+                Text(
+                    "Gibt Kandidaten ohne dich frei und legt sie in die Sendeliste: NASA, FedFlix, Blender-Filme sowie Commons/Open-Source-Movies mit gemeinfreier, CC0- oder CC-BY-Lizenz; " +
+                        "20–150 Min., keine Filme, keine Musikvideos, keine Musik-Hinweise im Titel. Diese Videos werden NIE an Twitch gesendet. " +
+                        "Sie wurden nicht angesehen – fremde Musik oder Logos sind möglich. Das Risiko liegt bei dir.",
+                    fontSize = 11.sp,
+                    color = if (chatSettings.autoApproveKick) Color(0xFFFBBF24) else Color(0xFF94A3B8)
+                )
+            }
+        }
+
         Card(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
             border = BorderStroke(1.dp, Color(0x22FFFFFF)),
