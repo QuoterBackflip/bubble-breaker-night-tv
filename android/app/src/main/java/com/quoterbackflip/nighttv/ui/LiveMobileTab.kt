@@ -81,7 +81,9 @@ fun LiveMobileTab(
     val context = LocalContext.current
     val store = remember(context) { LiveSettingsStore(context) }
     var settings by remember { mutableStateOf(store.load()) }
-    val keyInputs = remember { mutableStateOf(LiveDestinationId.entries.associateWith { "" }) }
+    // Eingabefelder zeigen den gespeicherten Schlüssel (verdeckt) und speichern jede gültige Eingabe sofort,
+    // damit nichts verloren geht, wenn man zwischendurch in den Browser oder einen anderen Tab wechselt.
+    val keyInputs = remember { mutableStateOf(settings.destinations.associate { it.id to it.streamKey }) }
     var urlInputs by remember { mutableStateOf(settings.destinations.associate { it.id to it.ingestUrl }) }
     var kbpsInput by remember { mutableStateOf(settings.videoKbps.toString()) }
     var confirmRights by remember { mutableStateOf(false) }
@@ -108,6 +110,7 @@ fun LiveMobileTab(
             if (it.id == LiveDestinationId.TWITCH) it.copy(enabled = true, streamKey = key, ingestUrl = it.ingestUrl.ifBlank { LiveDestinationId.TWITCH.defaultIngestUrl }) else it
         })
         store.save(settings)
+        keyInputs.value = keyInputs.value + (LiveDestinationId.TWITCH to key)
     }
 
     fun storeAccount(account: TwitchAccount) {
@@ -174,6 +177,7 @@ fun LiveMobileTab(
                 if (it.id == LiveDestinationId.TWITCH) it.copy(enabled = false, streamKey = "") else it
             })
             store.save(settings)
+            keyInputs.value = keyInputs.value + (LiveDestinationId.TWITCH to "")
             twitchMessage = "Twitch-Konto getrennt."
         }
     }
@@ -204,7 +208,6 @@ fun LiveMobileTab(
         val next = settings.copy(destinations = destinations, videoKbps = LivePolicy.clampVideoKbps(kbpsInput.toIntOrNull() ?: settings.videoKbps))
         store.save(next)
         settings = next
-        keyInputs.value = LiveDestinationId.entries.associateWith { "" }
         kbpsInput = next.videoKbps.toString()
         formMessage = "Ziele gespeichert."
         true
@@ -316,7 +319,11 @@ fun LiveMobileTab(
                     }
                     OutlinedTextField(
                         value = urlInputs[destination.id].orEmpty(),
-                        onValueChange = { urlInputs = urlInputs + (destination.id to it) },
+                        onValueChange = { typed ->
+                            urlInputs = urlInputs + (destination.id to typed)
+                            val url = runCatching { LivePolicy.normalizeIngestUrl(typed) }.getOrNull()
+                            if (url != null && url.isNotBlank()) updateDestination(destination.id) { it.copy(ingestUrl = url) }
+                        },
                         label = { Text("Server-Adresse") },
                         placeholder = { Text(if (destination.id == LiveDestinationId.KICK) "rtmps://….live-video.net/app" else "rtmp://live.twitch.tv/app") },
                         singleLine = true,
@@ -327,8 +334,24 @@ fun LiveMobileTab(
                     )
                     OutlinedTextField(
                         value = keyInputs.value[destination.id].orEmpty(),
-                        onValueChange = { keyInputs.value = keyInputs.value + (destination.id to it) },
-                        label = { Text(if (destination.streamKey.isNotBlank()) "Streamschlüssel (gespeichert ${LivePolicy.maskKey(destination.streamKey)})" else "Streamschlüssel") },
+                        onValueChange = { typed ->
+                            keyInputs.value = keyInputs.value + (destination.id to typed)
+                            val key = runCatching { LivePolicy.normalizeStreamKey(typed) }.getOrNull()
+                            if (key != null && key.isNotBlank()) updateDestination(destination.id) { it.copy(streamKey = key) }
+                        },
+                        label = { Text("Streamschlüssel") },
+                        supportingText = {
+                            val typed = keyInputs.value[destination.id].orEmpty().trim()
+                            val valid = typed.isEmpty() || runCatching { LivePolicy.normalizeStreamKey(typed) }.isSuccess
+                            Text(
+                                when {
+                                    !valid -> "Ungültig: mind. 8 Zeichen, nur Buchstaben, Ziffern und _ - . ? = &"
+                                    destination.streamKey.isNotBlank() -> "Gespeichert ${LivePolicy.maskKey(destination.streamKey)}"
+                                    else -> "Wird automatisch verschlüsselt gespeichert."
+                                },
+                                color = if (valid) Color(0xFF94A3B8) else Color(0xFFFCA5A5)
+                            )
+                        },
                         singleLine = true,
                         enabled = !active,
                         visualTransformation = PasswordVisualTransformation(),
@@ -336,7 +359,7 @@ fun LiveMobileTab(
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (destination.streamKey.isNotBlank() && !active) {
-                        TextButton(onClick = { updateDestination(destination.id) { it.copy(streamKey = "") }; formMessage = "Schlüssel für ${destination.id.label} gelöscht." }) {
+                        TextButton(onClick = { updateDestination(destination.id) { it.copy(streamKey = "") }; keyInputs.value = keyInputs.value + (destination.id to ""); formMessage = "Schlüssel für ${destination.id.label} gelöscht." }) {
                             Text("Schlüssel löschen")
                         }
                     }
