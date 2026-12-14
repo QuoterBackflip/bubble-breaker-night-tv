@@ -19,6 +19,7 @@
     <button type="button" class="v2-nav-btn" data-jump-section="watchlist">Merkliste</button>
     <button type="button" class="v2-nav-btn" data-jump-section="history">Verlauf</button>
     <button type="button" class="v2-nav-btn" data-jump-section="source-tuv">Quellen-TÜV</button>
+    <button type="button" class="v2-nav-btn" data-jump-section="live">Live senden</button>
   </nav>
   <main>
     <section class="intro"><div><div class="eyebrow">NIGHT-TV · VIDEO-DISCOVERY</div><h1>Entdecke dein<br><em>Nachtprogramm.</em></h1></div><p>Ein Klick durchsucht alle aktiven Quellen. Neue Funde landen zuerst in deiner Prüfliste.</p></section>
@@ -152,6 +153,39 @@
       </div>
     </details>
 
+    <details id="live-panel" class="panel live-panel main-section" data-section-id="live">
+      <summary class="section-heading main-section-heading"><div><div class="eyebrow">9 · LIVE SENDEN</div><h2>Live auf Twitch &amp; Kick</h2><p class="muted">Sendet nur das Sendebild: freigegebene Sendeliste mit Bauchbinde und Bumper. Kein Bildschirm, keine Prüfvorschau.</p></div><span id="live-badge" class="count-chip">Offline</span></summary>
+      <div class="v2-section-body">
+        <p id="live-ffmpeg" class="muted">ffmpeg wird geprüft …</p>
+        <form id="live-settings-form" class="live-destinations" autocomplete="off">
+          <fieldset class="live-destination" data-destination="twitch">
+            <legend>Twitch</legend>
+            <label class="check-row"><input name="enabled" type="checkbox"><span>An Twitch senden</span></label>
+            <label>Server-Adresse<input name="ingestUrl" maxlength="300" placeholder="rtmp://live.twitch.tv/app" spellcheck="false"></label>
+            <label>Streamschlüssel <small class="live-key-state"></small><input name="streamKey" type="password" maxlength="256" placeholder="aus dem Twitch-Creator-Dashboard" autocomplete="new-password" spellcheck="false"></label>
+            <button class="button button-quiet live-clear-key" type="button">Schlüssel löschen</button>
+          </fieldset>
+          <fieldset class="live-destination" data-destination="kick">
+            <legend>Kick</legend>
+            <label class="check-row"><input name="enabled" type="checkbox"><span>An Kick senden</span></label>
+            <label>Server-Adresse (Stream-URL)<input name="ingestUrl" maxlength="300" placeholder="rtmps://….global-contribute.live-video.net/app" spellcheck="false"></label>
+            <label>Streamschlüssel <small class="live-key-state"></small><input name="streamKey" type="password" maxlength="256" placeholder="aus den Kick-Stream-Einstellungen" autocomplete="new-password" spellcheck="false"></label>
+            <button class="button button-quiet live-clear-key" type="button">Schlüssel löschen</button>
+          </fieldset>
+          <label class="live-bitrate">Videobitrate (kbit/s)<input id="live-video-kbps" name="videoKbps" type="number" min="1000" max="6000" step="250" value="3000"></label>
+          <div class="v2-toolbar"><button class="button button-quiet" type="submit">Ziele speichern</button></div>
+        </form>
+        <p class="muted">Server-Adresse und Streamschlüssel findest du bei Twitch im Creator-Dashboard unter „Einstellungen → Stream“, bei Kick unter „Einstellungen → Stream-Key“. Schlüssel bleiben auf diesem Rechner (<code>data/live-settings.json</code>) und werden nur maskiert angezeigt.</p>
+        <label class="check-row"><input id="live-confirm-rights" type="checkbox"><span>Ich bestätige, dass jedes Video auf der Sendeliste samt Musik- und Drittrechten auf den gewählten Plattformen gesendet werden darf.</span></label>
+        <div class="v2-toolbar">
+          <button id="live-start" class="button button-primary" type="button">Live gehen</button>
+          <button id="live-skip" class="button button-quiet" type="button" disabled>Nächster Clip</button>
+          <button id="live-stop" class="button button-quiet" type="button" disabled>Live beenden</button>
+        </div>
+        <p id="live-status" class="form-message" role="status">Nicht live.</p>
+        <details class="chaos-topics"><summary>Sendeprotokoll</summary><ul id="live-log" class="live-log"></ul></details>
+      </div>
+    </details>
     <details class="panel preview-panel main-section" data-section-id="preview"><summary><span><b>Player-Vorschau und simulierte Abstimmung</b><small>Lokale Wiedergabe · kein öffentlicher Stream</small></span><span class="count-chip">Vorschau</span></summary>
       <section class="player-card" aria-label="Videoplayer"><div class="screen-wrap"><video id="player" controls playsinline preload="metadata"></video><div id="credit-line" class="credit-line" aria-live="polite"></div><div id="screen-empty" class="screen-empty"><div class="orbit"><span></span><span></span><span></span></div><p id="empty-title">Der Nachtstream wartet</p><small id="empty-copy">Füge freigegebene Videos hinzu, um loszulegen.</small></div><div class="screen-overlay"><span class="live-pill"><i></i> LOKALE SIMULATION</span><span id="elapsed">00:00</span></div></div><div class="now-playing"><div class="now-copy"><div class="eyebrow">JETZT IM PLAYER</div><h2 id="now-title">Noch nichts ausgewählt</h2><div id="now-meta" class="muted">Wartet auf den Start</div></div></div><div class="vote-panel"><div class="vote-heading"><div><span class="eyebrow">SIMULIERTER CHAT</span><h3>Video überspringen?</h3></div><span id="vote-status" class="vote-status">Noch kein Stream</span></div><div class="vote-track"><div id="vote-fill"></div></div><div class="vote-stats"><span><b id="skip-count">0</b> überspringen</span><span><b id="keep-count">0</b> weiterschauen</span><span>Minimum <b id="minimum-count">3</b> Stimmen</span></div><div class="vote-controls"><button id="skip-vote" class="button button-quiet" disabled>Simulierte Stimme: Skip</button><button id="keep-vote" class="button button-quiet" disabled>Simulierte Stimme: Weiter</button><span id="vote-note">Der echte Chat ist noch nicht verbunden.</span></div></div></section>
     </details>
@@ -171,5 +205,6 @@
     });
   </script>
   <script type="module" src="/app.js?v=v2-night-tv-2"></script>
+  <script type="module" src="/live.js?v=1"></script>
 </body>
 </html>

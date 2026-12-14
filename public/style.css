@@ -2121,3 +2121,19 @@ footer {
 }
 
 
+
+/* Live senden */
+.live-destinations { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.live-destination { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 0; }
+.live-destination legend { padding: 0 6px; font-weight: 700; }
+.live-destination label:not(.check-row), .live-bitrate { display: grid; gap: 6px; font-size: 12px; color: var(--muted); }
+.live-destination input:not([type=checkbox]), .live-bitrate input {
+  width: 100%; min-height: var(--touch-min); border: 1px solid var(--line); border-radius: 8px;
+  background: #111218; color: var(--text); padding: 10px 12px; font-family: var(--mono); font-size: 13px;
+}
+.live-bitrate { max-width: 220px; }
+.live-destination .live-clear-key { justify-self: start; }
+.count-chip.live-on { background: #e5484d; color: #fff; border-color: #e5484d; }
+.live-log { font-family: var(--mono); font-size: 12px; color: var(--muted); max-height: 240px; overflow: auto; }
+.live-destinations > .live-bitrate, .live-destinations > .v2-toolbar { grid-column: 1 / -1; align-self: start; }
+.live-bitrate input { min-height: var(--touch-min); height: auto; }
