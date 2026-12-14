@@ -270,6 +270,21 @@ fun NightTvApp() {
         dataStore.saveRejectedKeys(next)
     }
 
+    // Einmalig: bisherige Videos ohne Thema automatisch einordnen (Titel reicht meist).
+    LaunchedEffect(Unit) {
+        val untagged = catalog.filter { it.genre.isBlank() }
+        if (untagged.isNotEmpty()) {
+            persistCatalog(catalog.map { item ->
+                if (item.genre.isNotBlank()) item else {
+                    val guess = com.quoterbackflip.nighttv.data.TopicTagger.guessTopic(item.title, item.safeStreamNote, "")
+                    item.copy(genre = if (guess.isBlank()) "" else com.quoterbackflip.nighttv.live.ProgramPlanner.normalizeTopic(guess))
+                }
+            })
+            statusMessage = "${untagged.size} Videos automatisch einem Thema zugeordnet."
+        }
+    }
+
+
     // ---- Auto-Vorrat: sucht im Hintergrund (solange die App läuft) neue Kandidaten ----
     val uiPrefs = remember(context) { context.getSharedPreferences("ui_prefs", android.content.Context.MODE_PRIVATE) }
     var autoRefill by remember { mutableStateOf(uiPrefs.getBoolean("autoRefill", false)) }
@@ -1807,9 +1822,11 @@ internal fun candidateFromHit(hit: DiscoveryHit): MediaItem = MediaItem(
     title = hit.title,
     provider = hit.provider,
     source = hit.sourceLabel,
-    genre = if (hit.searchTopic.isBlank()) "" else com.quoterbackflip.nighttv.live.ProgramPlanner.normalizeTopic(hit.searchTopic),
+    // Zuschauerwunsch behält das gewünschte Thema, sonst ordnet der TopicTagger automatisch zu.
+    genre = (if (hit.wishBy.isNotBlank()) hit.searchTopic else com.quoterbackflip.nighttv.data.TopicTagger.guessTopic(hit.title, hit.description, hit.searchTopic))
+        .let { if (it.isBlank()) "" else com.quoterbackflip.nighttv.live.ProgramPlanner.normalizeTopic(it) },
     wishBy = hit.wishBy,
-    videoType = hit.videoType,
+    videoType = if (hit.videoType == "other") com.quoterbackflip.nighttv.data.TopicTagger.guessVideoType("${hit.title} ${hit.description}") else hit.videoType,
     status = ApprovalStatus.CANDIDATE,
     workflowArea = WorkflowArea.REVIEW,
     redistribution = false,
