@@ -39,7 +39,7 @@ enum class ProviderId(
     CCC_MEDIA("ccc-media", "CCC media.ccc.de", "CCC"),
     COMMONS("commons", "Wikimedia Commons (alle)", "Commons"),
     INTERNET_ARCHIVE("internet-archive", "Internet Archive", "Archive"),
-    NASA("nasa", "NASA (nur Vorschau)", "NASA", discoveryOnly = true);
+    NASA("nasa", "NASA (Rechte je Video prüfen)", "NASA");
 
     companion object {
         fun fromWire(value: String?): ProviderId =

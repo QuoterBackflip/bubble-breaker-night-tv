@@ -299,7 +299,7 @@ fun NightTvApp() {
             val collectedHits = mutableListOf<DiscoveryHit>()
 
             for (provider in selected) {
-                val result = adapters.searchProvider(provider, chosenQuery, limit = 6)
+                val result = adapters.searchProvider(provider, chosenQuery, limit = 15)
                 outcomes.add(result)
                 searchProgress += 1
                 result.hits.forEach { hit ->

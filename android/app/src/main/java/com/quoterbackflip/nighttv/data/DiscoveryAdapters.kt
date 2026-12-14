@@ -51,7 +51,7 @@ class DiscoveryAdapters {
             "filetype:video $query"
         }
         val url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search" +
-            "&gsrnamespace=6&gsrsearch=${enc(searchTerm)}&gsrlimit=${limit.coerceIn(1, 10)}" +
+            "&gsrnamespace=6&gsrsearch=${enc(searchTerm)}&gsrlimit=${(limit * 3).coerceIn(1, 50)}" +
             "&prop=imageinfo%7Cvideoinfo&iiprop=url%7Cmime%7Csize%7Cwidth%7Cheight%7Cmetadata%7Cextmetadata%7Cmediatype&viprop=duration%7Csize%7Cmime&origin=*"
         val pages = getJson(url).optJSONObject("query")?.optJSONArray("pages") ?: JSONArray()
         val targetProvider = if (ccRestreamOnly) ProviderId.COMMONS_CC else ProviderId.COMMONS
@@ -105,7 +105,7 @@ class DiscoveryAdapters {
             ArchiveScope.OPEN_SOURCE_MOVIES -> "collection:opensource_movies AND mediatype:movies AND $query"
             ArchiveScope.FEDFLIX -> "collection:FedFlix AND mediatype:movies AND $query"
             ArchiveScope.GENERAL -> "mediatype:movies AND $query"
-        }
+        } + " AND NOT access-restricted-item:true AND NOT collection:stream_only"
         val targetProvider = when (scopeMode) {
             ArchiveScope.PRELINGER -> ProviderId.PRELINGER
             ArchiveScope.OPEN_SOURCE_MOVIES -> ProviderId.OPEN_SOURCE_MOVIES
@@ -118,7 +118,7 @@ class DiscoveryAdapters {
             ArchiveScope.FEDFLIX -> "fedflix"
             ArchiveScope.GENERAL -> "ia"
         }
-        val searchUrl = "https://archive.org/advancedsearch.php?q=${enc(scope)}&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=licenseurl&rows=${limit.coerceIn(1, 8)}&output=json"
+        val searchUrl = "https://archive.org/advancedsearch.php?q=${enc(scope)}&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=licenseurl&rows=${(limit * 3).coerceIn(1, 50)}&output=json"
         val docs = getJson(searchUrl).optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
         val results = mutableListOf<DiscoveryHit>()
         for (i in 0 until docs.length()) {
@@ -295,7 +295,8 @@ class DiscoveryAdapters {
     }
 
     private fun searchNasa(query: String, limit: Int): List<DiscoveryHit> {
-        val search = getJson("https://images-api.nasa.gov/search?q=${enc(query)}&media_type=video&page_size=${limit.coerceIn(1, 8)}")
+        // Mehr anfragen als gebraucht: Ohne abspielbare MP4 fliegt ein Treffer raus.
+        val search = getJson("https://images-api.nasa.gov/search?q=${enc(query)}&media_type=video&page_size=${(limit * 3).coerceIn(1, 60)}")
         val items = search.optJSONObject("collection")?.optJSONArray("items") ?: JSONArray()
         val results = mutableListOf<DiscoveryHit>()
         for (i in 0 until items.length()) {
@@ -303,23 +304,53 @@ class DiscoveryAdapters {
             val data = item.optJSONArray("data")?.optJSONObject(0) ?: continue
             val id = data.optString("nasa_id")
             if (id.isBlank() || data.optString("media_type") != "video") continue
-            val assets = runCatching { getJson("https://images-api.nasa.gov/asset/${enc(id)}").optJSONObject("collection")?.optJSONArray("items") }.getOrNull() ?: JSONArray()
-            val media = (0 until assets.length()).mapNotNull { assets.optJSONObject(it)?.optString("href") }
-                .map { it.replaceFirst("http://", "https://") }
-                .firstOrNull { it.startsWith("https://images-assets.nasa.gov/video/") && it.endsWith(".mp4", true) } ?: ""
+            // Die Suche liefert keine Videodatei, sondern nur eine Liste (collection.json).
+            // Daraus nehmen wir eine direkte MP4: mobile/medium zuerst (klein, H.264, läuft auf dem Handy).
+            val assets = runCatching { getJson("https://images-api.nasa.gov/asset/${enc(id)}").optJSONObject("collection")?.optJSONArray("items") }.getOrNull() ?: continue
+            val hrefs = (0 until assets.length()).mapNotNull { assets.optJSONObject(it)?.optString("href") }
+                .map { it.replaceFirst("http://", "https://").replace(" ", "%20") }
+            val mp4s = hrefs.filter { RightsGate.isSafeMediaUrl(ProviderId.NASA, it) }
+            val media = mp4s.firstOrNull { it.endsWith("~mobile.mp4", true) }
+                ?: mp4s.firstOrNull { it.endsWith("~medium.mp4", true) }
+                ?: mp4s.firstOrNull { it.endsWith("~small.mp4", true) }
+                ?: mp4s.firstOrNull { !it.endsWith("~orig.mp4", true) }
+                ?: mp4s.firstOrNull()
+                ?: continue
+            var duration = number(data.opt("duration_seconds")).toLong()
+            if (duration <= 0) {
+                val metaUrl = hrefs.firstOrNull { it.endsWith("/metadata.json", true) }
+                if (metaUrl != null) duration = runCatching { nasaDuration(getJson(metaUrl)) }.getOrDefault(0L)
+            }
+            val center = clean(data.optString("center"))
             results += DiscoveryHit(
                 externalKey = "nasa:$id", title = clean(data.optString("title")).ifBlank { id }, provider = ProviderId.NASA,
-                sourceLabel = "NASA (nur Vorschau)", durationSeconds = number(data.opt("duration_seconds")).toLong().coerceAtLeast(0),
+                sourceLabel = ProviderId.NASA.displayName, durationSeconds = duration.coerceAtLeast(0),
                 originalPageUrl = "https://images.nasa.gov/details/${enc(id)}", directMediaUrl = media,
-                directSources = if (media.isNotBlank()) listOf(DirectSource(media, "NASA MP4", 0L)) else emptyList(),
-                licenseId = "", licenseName = "NASA-Material: Rechteprüfung je Asset erforderlich",
+                directSources = emptyList(),
+                licenseId = "", licenseName = "NASA-Material (US-Regierung, i. d. R. gemeinfrei) – Fremdmaterial je Video prüfen",
                 licenseUrl = "https://www.nasa.gov/nasa-brand-center/images-and-media/", rightsEvidenceUrl = "",
-                rightsHolder = clean(data.optString("photographer")), description = clean(data.optString("description")), noDerivatives = false,
-                discoveryOnly = true, safeStreamWarning = "NASA-Ergebnisse sind Discovery-only und können nie übernommen oder gesendet werden."
+                rightsHolder = clean(data.optString("photographer")).ifBlank { if (center.isBlank()) "NASA" else "NASA ($center)" },
+                description = clean(data.optString("description")), noDerivatives = false,
+                discoveryOnly = false,
+                safeStreamWarning = "NASA-Videos sind meist frei nutzbar, können aber fremde Musik, Logos oder Aufnahmen enthalten. Vor der Freigabe ganz ansehen und Rechte bestätigen."
             )
             if (results.size >= limit) break
         }
         return results
+    }
+
+    /** Dauer aus NASAs metadata.json (z. B. „0:02:31“, „151.2 s“ oder Sekunden als Zahl). */
+    private fun nasaDuration(meta: JSONObject): Long {
+        for (key in listOf("QuickTime:Duration", "Composite:Duration", "Media:Duration", "XMP:Duration", "Duration")) {
+            val raw = meta.opt(key) ?: continue
+            val text = raw.toString().trim()
+            Regex("^(\\d{1,3}):(\\d{1,2}):(\\d{1,2}(?:\\.\\d+)?)$").find(text)?.let { m ->
+                return (m.groupValues[1].toLong() * 3600 + m.groupValues[2].toLong() * 60 + m.groupValues[3].toDouble()).toLong()
+            }
+            Regex("^(\\d+(?:\\.\\d+)?)\\s*s").find(text)?.let { return it.groupValues[1].toDouble().toLong() }
+            text.toDoubleOrNull()?.takeIf { it > 0 }?.let { return it.toLong() }
+        }
+        return 0L
     }
 
     private fun getJson(address: String): JSONObject {

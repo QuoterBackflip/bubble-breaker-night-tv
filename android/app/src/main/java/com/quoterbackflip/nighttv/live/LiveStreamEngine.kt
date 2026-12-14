@@ -131,6 +131,7 @@ object LiveStreamEngine {
             showOverlay(LiveOverlayRenderer.standby("Gleich geht's los …"))
             ready.forEachIndexed { index, destination ->
                 multi.getStreamClient(MultiType.RTMP, index).setReTries(3)
+                appendLog("${destination.id.label}: sende an ${LivePolicy.describeEndpoint(destination.effectiveIngestUrl)}")
                 multi.startStream(MultiType.RTMP, index, destination.endpoint)
             }
             LiveStreamService.start(context.applicationContext, "LIVE · ${ready.joinToString(" + ") { it.id.label }}")

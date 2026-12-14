@@ -41,7 +41,8 @@ object RightsGate {
             ProviderId.INTERNET_ARCHIVE,
             ProviderId.OPEN_SOURCE_MOVIES,
             ProviderId.FEDFLIX,
-            ProviderId.PRELINGER
+            ProviderId.PRELINGER,
+            ProviderId.NASA
         )
         return if (safeDirect && (item.directSources.isEmpty() || sourceDoesNotExposeBitrate)) item.directMediaUrl else ""
     }
