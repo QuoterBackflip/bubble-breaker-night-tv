@@ -5,6 +5,11 @@ import com.quoterbackflip.nighttv.model.DiscoveryHit
 import com.quoterbackflip.nighttv.model.ProviderId
 import com.quoterbackflip.nighttv.model.SourceFetchOutcome
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -105,13 +110,15 @@ class DiscoveryAdapters {
         }
     }
 
-    private fun searchArchive(query: String, limit: Int, scopeMode: ArchiveScope): List<DiscoveryHit> {
+    private suspend fun searchArchive(query: String, limit: Int, scopeMode: ArchiveScope): List<DiscoveryHit> = coroutineScope {
+        val terms = archiveTerms(query)
         val scope = when (scopeMode) {
-            ArchiveScope.PRELINGER -> "collection:prelinger AND mediatype:movies AND $query"
-            ArchiveScope.OPEN_SOURCE_MOVIES -> "collection:opensource_movies AND mediatype:movies AND $query"
-            ArchiveScope.FEDFLIX -> "collection:FedFlix AND mediatype:movies AND $query"
-            ArchiveScope.GENERAL -> "mediatype:movies AND $query"
-        } + " AND NOT access-restricted-item:true AND NOT collection:stream_only"
+            ArchiveScope.PRELINGER -> "collection:prelinger AND mediatype:movies AND ($terms)"
+            ArchiveScope.OPEN_SOURCE_MOVIES -> "collection:opensource_movies AND mediatype:movies AND ($terms)"
+            ArchiveScope.FEDFLIX -> "collection:FedFlix AND mediatype:movies AND ($terms)"
+            ArchiveScope.GENERAL -> "mediatype:movies AND ($terms)"
+        } +
+            " AND NOT access-restricted-item:true AND NOT collection:stream_only"
         val targetProvider = when (scopeMode) {
             ArchiveScope.PRELINGER -> ProviderId.PRELINGER
             ArchiveScope.OPEN_SOURCE_MOVIES -> ProviderId.OPEN_SOURCE_MOVIES
@@ -124,23 +131,45 @@ class DiscoveryAdapters {
             ArchiveScope.FEDFLIX -> "fedflix"
             ArchiveScope.GENERAL -> "ia"
         }
-        val searchUrl = "https://archive.org/advancedsearch.php?q=${enc(scope)}&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=licenseurl&rows=${(limit * 3).coerceIn(1, 50)}&output=json"
-        val docs = getJson(searchUrl).optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
+        // Beliebteste zuerst (meist echte Filme statt Upload-Schrott), dazu ein Zufalls-Versatz,
+        // damit nicht jede Suche dieselben Titel liefert.
+        val rows = (limit * 3).coerceIn(1, 40)
+        val page = if (query.isBlank()) 1 else (1..2).random()
+        val searchUrl = "https://archive.org/advancedsearch.php?q=${enc(scope)}&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=licenseurl" +
+            "&sort%5B%5D=downloads+desc&rows=$rows&page=$page&output=json"
+        var docs = getJson(searchUrl).optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
+        if (docs.length() == 0 && page > 1) {
+            docs = getJson(searchUrl.replace("&page=$page", "&page=1")).optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
+        }
+        val docList = (0 until docs.length()).mapNotNull { docs.optJSONObject(it) }
+            .filter { it.optString("identifier").matches(Regex("[A-Za-z0-9._-]{1,120}")) }
+        // Metadaten parallel laden (max. 6 gleichzeitig) – nacheinander dauerte das über eine Minute.
+        val gate = Semaphore(6)
+        val details = docList.map { doc ->
+            async(Dispatchers.IO) {
+                gate.withPermit {
+                    doc to runCatching { getJson("https://archive.org/metadata/${enc(doc.optString("identifier"))}") }.getOrNull()
+                }
+            }
+        }.awaitAll()
         val results = mutableListOf<DiscoveryHit>()
-        for (i in 0 until docs.length()) {
-            val doc = docs.optJSONObject(i) ?: continue
+        for ((doc, detailOrNull) in details) {
             val id = doc.optString("identifier")
-            if (!id.matches(Regex("[A-Za-z0-9._-]{1,120}"))) continue
-            val detail = runCatching { getJson("https://archive.org/metadata/${enc(id)}") }.getOrNull() ?: continue
+            val detail = detailOrNull ?: continue
             val metadata = detail.optJSONObject("metadata") ?: JSONObject()
             val collections = metadata.optJSONArray("collection")?.stringsOrSingle(metadata.optString("collection")) ?: emptyList()
             if (scopeMode == ArchiveScope.PRELINGER && collections.none { it.equals("prelinger", true) }) continue
             if (scopeMode == ArchiveScope.OPEN_SOURCE_MOVIES && collections.none { it.equals("opensource_movies", true) }) continue
             if (scopeMode == ArchiveScope.FEDFLIX && collections.none { it.equals("fedflix", true) }) continue
             val files = detail.optJSONArray("files") ?: continue
+            val fileList = (0 until files.length()).mapNotNull { files.optJSONObject(it) }
+            // Abgeleitete Dateien haben manchmal keine eigene Länge: dann die längste Angabe des Eintrags nehmen.
+            val itemSeconds = fileList.maxOfOrNull { archiveSeconds(it.opt("length")) }?.takeIf { it > 0 }
+                ?: archiveSeconds(metadata.optString("runtime"))
+            fileList.forEach { f -> if (archiveSeconds(f.opt("length")) <= 0 && itemSeconds > 0) f.put("length", itemSeconds.toString()) }
             // ExoPlayer kann kein Theora (.ogv) dekodieren. Deshalb nur MP4/M4V/WebM,
             // bevorzugt die H.264-Ableitungen von archive.org, dann die kleinste Bitrate.
-            val file = (0 until files.length()).mapNotNull { files.optJSONObject(it) }
+            val file = fileList
                 .filter { f -> archivePlaybackRank(f) < Int.MAX_VALUE }
                 .filter { f -> archiveSeconds(f.opt("length")) in 1200.0..9000.0 && number(f.opt("size")) > 0 }
                 .sortedWith(compareBy<JSONObject>(
@@ -180,7 +209,15 @@ class DiscoveryAdapters {
             )
             if (results.size >= limit) break
         }
-        return results
+        results
+    }
+
+    /** Suchwort nur in Titel, Thema und Beschreibung suchen statt in allen Feldern. */
+    private fun archiveTerms(query: String): String {
+        val words = query.replace(Regex("[^\\p{L}\\p{N}\\s-]"), " ").trim().split(Regex("\\s+")).filter(String::isNotBlank).take(4)
+        if (words.isEmpty()) return "mediatype:movies"
+        val joined = words.joinToString(" AND ")
+        return "title:($joined) OR subject:($joined) OR description:($joined)"
     }
 
     private fun searchCcc(query: String, limit: Int): List<DiscoveryHit> {

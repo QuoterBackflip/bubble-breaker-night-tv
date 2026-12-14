@@ -288,7 +288,9 @@ fun NightTvApp() {
                 var added = 0
                 for (provider in activeProviders.toList()) {
                     if (!autoRefill) break
-                    val outcome = adapters.searchProvider(provider, topic, limit = 15)
+                    val outcome = kotlinx.coroutines.withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                        adapters.searchProvider(provider, topic, limit = 15)
+                    } ?: continue
                     val known = catalog.map { it.externalKey }.toSet() + rejectedKeys
                     val fresh = outcome.hits.filter {
                         !it.discoveryOnly && it.externalKey !in known && it.directMediaUrl.isNotBlank()
@@ -338,8 +340,19 @@ fun NightTvApp() {
             val existingKeys = catalog.map { it.externalKey }.toSet() + rejectedKeys
             val collectedHits = mutableListOf<DiscoveryHit>()
 
-            for (provider in selected) {
-                val result = adapters.searchProvider(provider, chosenQuery, limit = 15)
+            // Alle Quellen gleichzeitig abfragen: Eine langsame Quelle (z. B. Internet Archive)
+            // blockiert so nicht mehr die anderen, und jede Quelle hat ein festes Zeitlimit.
+            val channel = kotlinx.coroutines.channels.Channel<SourceFetchOutcome>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            selected.forEach { provider ->
+                launch {
+                    val result = kotlinx.coroutines.withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                        adapters.searchProvider(provider, chosenQuery, limit = 15)
+                    } ?: SourceFetchOutcome(provider, false, emptyList(), "Zeitüberschreitung – Quelle hat nicht rechtzeitig geantwortet.")
+                    channel.send(result)
+                }
+            }
+            repeat(selected.size) {
+                val result = channel.receive()
                 outcomes.add(result)
                 searchProgress += 1
                 result.hits.forEach { hit ->
@@ -1383,7 +1396,7 @@ private fun BroadcastMobileTab(
 ) {
     var autoPlayOnNext by remember(initialAutoPlay) { mutableStateOf(initialAutoPlay) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
         if (playlist.isEmpty()) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
@@ -1449,84 +1462,94 @@ private fun BroadcastMobileTab(
             }
         }
 
-        Column {
-            Text(activeItem.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-            Text(
-                text = "${activeItem.source} · Clip ${safeIndex + 1} von ${playlist.size} · Kein automatischer Twitch-/Kick-Start",
-                fontSize = 12.sp,
-                color = Color(0xFF94A3B8)
-            )
-        }
-
-        Column(
+        // Player bleibt oben stehen, alles darunter scrollt – so ist die ganze Sendeliste erreichbar.
+        LazyColumn(
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().weight(1f)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedButton(
-                    onClick = { onSelectIndex((safeIndex - 1 + playlist.size) % playlist.size) },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Icon(Icons.Default.SkipPrevious, contentDescription = "Vorheriges")
+            item(key = "__controls") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column {
+                    Text(activeItem.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text(
+                        text = "${activeItem.source} · Clip ${safeIndex + 1} von ${playlist.size} · Kein automatischer Twitch-/Kick-Start",
+                        fontSize = 12.sp,
+                        color = Color(0xFF94A3B8)
+                    )
                 }
-                OutlinedButton(
-                    onClick = {
-                        onSelectIndex(
-                            if (shuffleEnabled && playlist.size > 1) {
-                                (playlist.indices - safeIndex).random()
-                            } else {
-                                (safeIndex + 1) % playlist.size
-                            }
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSelectIndex((safeIndex - 1 + playlist.size) % playlist.size) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.SkipPrevious, contentDescription = "Vorheriges")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onSelectIndex(
+                                    if (shuffleEnabled && playlist.size > 1) {
+                                        (playlist.indices - safeIndex).random()
+                                    } else {
+                                        (safeIndex + 1) % playlist.size
+                                    }
+                                )
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.SkipNext, contentDescription = "Nächstes")
+                        }
+                        FilterChip(
+                            selected = shuffleEnabled,
+                            onClick = onToggleShuffle,
+                            leadingIcon = { Icon(Icons.Default.Shuffle, contentDescription = null) },
+                            label = { Text("Shuffle", maxLines = 1) },
+                            modifier = Modifier.heightIn(min = 48.dp)
                         )
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Icon(Icons.Default.SkipNext, contentDescription = "Nächstes")
+                    }
+                    Button(
+                        onClick = onEnterCleanFeed,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Cast, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Vollbild Clean-Feed", maxLines = 1)
+                    }
                 }
-                FilterChip(
-                    selected = shuffleEnabled,
-                    onClick = onToggleShuffle,
-                    leadingIcon = { Icon(Icons.Default.Shuffle, contentDescription = null) },
-                    label = { Text("Shuffle", maxLines = 1) },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Titel-/Lizenz-Bauchbinde im Vollbild", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                    Switch(checked = showLowerThirdOverlay, onCheckedChange = { onToggleLowerThird() })
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Themen-Bumper zwischen Videos (6s)", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                    Switch(checked = bumperEnabled, onCheckedChange = { onToggleBumper() })
+                }
+                }
             }
-            Button(
-                onClick = onEnterCleanFeed,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-            ) {
-                Icon(Icons.Default.Cast, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Vollbild Clean-Feed", maxLines = 1)
+            item(key = "__listhead") {
+                Text("Sendeliste · ${playlist.size} Videos", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Color(0xFFCBD5E1))
             }
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Titel-/Lizenz-Bauchbinde im Vollbild", fontSize = 12.sp, color = Color(0xFFCBD5E1))
-            Switch(checked = showLowerThirdOverlay, onCheckedChange = { onToggleLowerThird() })
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Themen-Bumper zwischen Videos (6s)", fontSize = 12.sp, color = Color(0xFFCBD5E1))
-            Switch(checked = bumperEnabled, onCheckedChange = { onToggleBumper() })
-        }
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(playlist, key = { it.id }) { item ->
                 val isPlaying = item.id == activeItem.id
                 Card(
@@ -1547,7 +1570,7 @@ private fun BroadcastMobileTab(
                         modifier = Modifier.padding(12.dp).fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(item.title, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text(item.title, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text("${item.source} · ${item.durationSeconds / 60} Min.", fontSize = 11.sp, color = Color(0xFF94A3B8))
                         }
                         OutlinedButton(
@@ -1722,3 +1745,4 @@ internal fun candidateFromHit(hit: DiscoveryHit): MediaItem = MediaItem(
 
 private const val AUTO_REFILL_TARGET = 60
 private const val AUTO_REFILL_INTERVAL_MS = 20L * 60_000L
+private const val PROVIDER_TIMEOUT_MS = 60_000L
