@@ -113,6 +113,8 @@ object LiveStreamEngine {
     private val lastWishAt = mutableMapOf<String, Long>()
     private var rating: RatingRound? = null
     private var chatSettingsNow = ChatSettings()
+    /** Themen für die Wahl am Blockende – sichtbar erst in den letzten 10 Minuten des Clips. */
+    private var pendingTopicOptions: List<String> = emptyList()
 
     /** Bewertung des gerade beendeten Clips während der ersten 90 s des nächsten. */
     private class RatingRound(val itemId: String, val topic: String, val title: String, val endsAt: Long) {
@@ -284,6 +286,7 @@ object LiveStreamEngine {
         }
         inClip = false
         upNextText = null
+        pendingTopicOptions = emptyList()
 
         val approved = loadApproved(context)
         val clips = approved.map { ProgramPlanner.Clip(it.id, it.genre, it.wishBy) }
@@ -389,9 +392,9 @@ object LiveStreamEngine {
             ProgramPlanner.topicOptions(clips, blockTopic, viewerStore?.topicScores().orEmpty(), { Random.nextInt(it) })
         } else emptyList()
         plannedTopic = options.firstOrNull()
-        // Auch ohne Themenwahl gibt es eine „Runde“, damit !skip funktioniert.
-        poll = if (pollEnabled) ChatPoll(if (options.size >= 2) options.map { ChatPoll.Option(it, it) } else emptyList()) else null
-        if (isLastOfBlock && options.size >= 2) appendLog("Themenwahl gestartet: ${options.joinToString(" / ")}")
+        pendingTopicOptions = if (pollEnabled && options.size >= 2) options else emptyList()
+        // Erst eine Runde ohne Themen (für !skip); die Themenwahl startet der Takt in den letzten 10 Minuten.
+        poll = if (pollEnabled) ChatPoll(emptyList()) else null
 
         renderClipOverlay()
         main.postAtTime({ titleVisible = false; renderClipOverlay() }, OVERLAY_TOKEN, android.os.SystemClock.uptimeMillis() + LivePolicy.TITLE_MS)
@@ -494,6 +497,15 @@ object LiveStreamEngine {
             if (wishNote != null && now >= wishNoteUntil) { wishNote = null; dirty = true }
 
             val exo = player
+            if (inClip && exo != null && pendingTopicOptions.isNotEmpty() && exo.duration > 0 &&
+                exo.duration - exo.currentPosition <= TOPIC_VOTE_MS
+            ) {
+                val options = pendingTopicOptions
+                pendingTopicOptions = emptyList()
+                poll = ChatPoll(options.map { ChatPoll.Option(it, it) })
+                appendLog("Themenwahl gestartet: ${options.joinToString(" / ")}")
+                dirty = true
+            }
             if (inClip && exo != null) {
                 val remaining = exo.duration - exo.currentPosition
                 val nextText = if (exo.duration > 0 && remaining in 0..UP_NEXT_MS) {
@@ -624,5 +636,6 @@ object LiveStreamEngine {
     private const val GREETING_SHOW_MS = 10_000L
     private const val RATING_MS = 90_000L
     private const val UP_NEXT_MS = 60_000L
+    private const val TOPIC_VOTE_MS = 10 * 60_000L
     private const val WISH_COOLDOWN_MS = 10 * 60_000L
 }

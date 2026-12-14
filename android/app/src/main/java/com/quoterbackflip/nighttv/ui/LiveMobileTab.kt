@@ -259,7 +259,7 @@ fun LiveMobileTab(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
-                    "Gesendet wird in Themenblöcken zu je 3 Videos. Beim letzten Video eines Blocks stehen oben rechts drei Themen zur Wahl – " +
+                    "Gesendet wird in Themenblöcken zu je 3 Videos. In den letzten 10 Minuten des letzten Videos eines Blocks stehen oben rechts drei Themen zur Wahl – " +
                         "Zuschauer tippen 1, 2 oder 3, das Gewinnerthema läuft als nächster Block. In der letzten Minute erscheint „Gleich im Programm“. " +
                         "Chat-Befehle: !wunsch Thema (neues Thema wünschen – die App sucht Videos, du prüfst sie, danach laufen sie als Nächstes), " +
                         "!top / !flop (in den ersten 90 s bewertet den vorigen Clip – beliebte laufen öfter), !skip (zwei Zuschauer überspringen den Clip). " +

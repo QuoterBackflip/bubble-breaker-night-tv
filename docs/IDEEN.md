@@ -9,7 +9,7 @@ Arbeitsweise: Code ändern und Ideen sammeln – eine neue APK nur auf ausdrück
 - Archive-Suche: parallel, schneller, mit Zeitlimit
 - Live: Zuschauer-Abstimmung über Twitch- und Kick-Chat (nur lesen)
 - Begrüßungs-Bot: neuester Zuschauer im Bild, höchstens alle 5 Minuten
-- Themenblöcke zu je 3 Videos; Themenwahl im Chat beim letzten Video eines Blocks
+- Themenblöcke zu je 3 Videos; Themenwahl im Chat in den letzten 10 Minuten des letzten Videos eines Blocks
 - „Gleich im Programm“ in der letzten Minute
 - `!wunsch Thema` → Wunschliste → automatische Suche → Prüfen (★) → nach Freigabe sofort in die Sendeliste, läuft als Nächstes
 - `!top` / `!flop` nach jedem Clip → Beliebtheit pro Video und Thema; beliebte laufen öfter, Hinweis „rausnehmen?“ bei schlechten
