@@ -43,12 +43,14 @@ import com.quoterbackflip.nighttv.model.MediaItem
 @Composable
 fun QuickReviewScreen(
     queue: List<MediaItem>,
-    onApprove: (item: MediaItem, topic: String, kick: Boolean, twitch: Boolean) -> Unit,
+    /** Gibt null zurück, wenn freigegeben – sonst den Grund, warum es nicht ging. */
+    onApprove: (item: MediaItem, topic: String, kick: Boolean, twitch: Boolean) -> String?,
     onReject: (MediaItem) -> Unit,
     onClose: () -> Unit
 ) {
     var skipped by remember { mutableStateOf(setOf<String>()) }
     var done by remember { mutableIntStateOf(0) }
+    var approveError by remember { mutableStateOf<Pair<String, String>?>(null) }
     val remaining = queue.filter { it.id !in skipped }
     // Zuschauerwünsche zuerst.
     val item = remaining.sortedByDescending { it.wishBy.isNotBlank() }.firstOrNull()
@@ -101,14 +103,17 @@ fun QuickReviewScreen(
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
-                    onClick = { onApprove(item, topic, true, false); done += 1 },
+                    onClick = { val err = onApprove(item, topic, true, false); if (err == null) done += 1 else approveError = item.id to err },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
                     modifier = Modifier.weight(1f).heightIn(min = 52.dp)
                 ) { Text("Freigeben · Kick", maxLines = 1) }
                 OutlinedButton(
-                    onClick = { onApprove(item, topic, true, true); done += 1 },
+                    onClick = { val err = onApprove(item, topic, true, true); if (err == null) done += 1 else approveError = item.id to err },
                     modifier = Modifier.weight(1f).heightIn(min = 52.dp)
                 ) { Text("Kick + Twitch", maxLines = 1) }
+            }
+            approveError?.takeIf { it.first == item.id }?.let { (_, reason) ->
+                Text("Freigabe nicht möglich: $reason. Bitte ablehnen.", fontSize = 13.sp, color = Color(0xFFFCA5A5), fontWeight = FontWeight.SemiBold)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(

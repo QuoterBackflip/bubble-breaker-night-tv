@@ -3,6 +3,8 @@ package com.quoterbackflip.nighttv.live
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -158,9 +160,49 @@ class ChatBridge(
         }.start()
     }
 
+    /**
+     * Kick hat im Oktober 2026 den alten Pusher-Schlüssel abgeschaltet. Der aktuelle Schlüssel wird
+     * wie im Kick-Webclient über web.kick.com/api/v1/realtime/connection erfragt (nur „pusher“ angeboten);
+     * klappt das nicht, gilt der zuletzt bekannte Schlüssel.
+     */
+    @Volatile private var kickPusher: Pair<String, String>? = null
+
+    private fun resolveKickPusher(): Pair<String, String> {
+        kickPusher?.let { return it }
+        val found = runCatching {
+            val body = JSONObject().put("accepted_providers", org.json.JSONArray().put("pusher")).toString()
+            val request = Request.Builder()
+                .url("https://web.kick.com/api/v1/realtime/connection")
+                .header("Accept", "application/json")
+                .header("Origin", "https://kick.com")
+                .header("User-Agent", BROWSER_UA)
+                .post(body.toRequestBody("application/json".toMediaTypeOrNull()))
+                .build()
+            kickClient.newCall(request).execute().use { response ->
+                check(response.isSuccessful) { "HTTP ${response.code}" }
+                findPusher(JSONObject(response.body?.string().orEmpty()))
+            }
+        }.getOrNull()
+        return (found ?: (FALLBACK_KICK_KEY to FALLBACK_KICK_CLUSTER)).also { kickPusher = it }
+    }
+
     private fun openKick(chatroomId: String) {
+        if (kickPusher == null) {
+            // Schlüssel-Abfrage ist Netzwerk → nicht auf dem Main-Thread.
+            val token = generation
+            Thread {
+                val (key, cluster) = resolveKickPusher()
+                main.post {
+                    if (!running || token != generation) return@post
+                    status("Kick-Chat: Pusher-Schlüssel …${key.takeLast(4)} (Cluster $cluster)")
+                    openKick(chatroomId)
+                }
+            }.start()
+            return
+        }
+        val (key, cluster) = kickPusher!!
         val request = Request.Builder()
-            .url(KICK_PUSHER_URL)
+            .url("wss://ws-$cluster.pusher.com/app/$key?protocol=7&client=js&version=8.4.0&flash=false")
             .header("Origin", "https://kick.com")
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
             .build()
@@ -171,7 +213,13 @@ class ChatBridge(
                 kickLastMessageAt = System.currentTimeMillis()
                 val envelope = runCatching { JSONObject(text) }.getOrNull() ?: return
                 when (envelope.optString("event")) {
-                    "pusher:error" -> status("Kick-Chat meldet Fehler: ${envelope.optString("data").take(120)}")
+                    "pusher:error" -> {
+                        status("Kick-Chat meldet Fehler: ${envelope.optString("data").take(120)}")
+                        // Schlüssel abgelehnt → beim nächsten Versuch neu erfragen bzw. Ersatzschlüssel nehmen.
+                        if (envelope.optString("data").contains("4001")) {
+                            kickPusher = if (kickPusher?.first == FALLBACK_KICK_KEY) null else (FALLBACK_KICK_KEY to FALLBACK_KICK_CLUSTER)
+                        }
+                    }
                     "pusher:connection_established" -> {
                         status("Kick-Chat: Verbindung steht, abonniere Chatroom $chatroomId …")
                         val sub = JSONObject().put("event", "pusher:subscribe")
@@ -224,9 +272,27 @@ class ChatBridge(
     private fun retry(block: () -> Unit) = main.postDelayed({ if (running) block() }, 15_000)
 
     companion object {
-        /** Öffentlicher Pusher-Schlüssel, den kick.com selbst im Browser verwendet. */
-        private const val KICK_PUSHER_URL =
-            "wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0&flash=false"
+        /** Zuletzt bekannter öffentlicher Pusher-Schlüssel von Kick (seit Oktober 2026). */
+        const val FALLBACK_KICK_KEY = "34bf7a0ff419a2a775b9"
+        const val FALLBACK_KICK_CLUSTER = "us2"
+        private const val BROWSER_UA = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+
+        /** Sucht in der Antwort (egal wie verschachtelt) nach Schlüssel und Cluster. */
+        fun findPusher(json: JSONObject): Pair<String, String>? {
+            val key = json.optString("app_key").ifBlank { json.optString("key") }
+            val cluster = json.optString("cluster")
+            if (key.matches(Regex("[0-9a-f]{20}")) && cluster.matches(Regex("[a-z0-9]{2,6}"))) return key to cluster
+            for (name in json.keys()) {
+                val child = json.opt(name)
+                val hit = when (child) {
+                    is JSONObject -> findPusher(child)
+                    is org.json.JSONArray -> (0 until child.length()).firstNotNullOfOrNull { i -> child.optJSONObject(i)?.let(::findPusher) }
+                    else -> null
+                }
+                if (hit != null) return hit
+            }
+            return null
+        }
 
         /** „:name!name@name.tmi.twitch.tv PRIVMSG #kanal :text“ → (name, text) */
         fun parseTwitch(line: String): Pair<String, String>? {

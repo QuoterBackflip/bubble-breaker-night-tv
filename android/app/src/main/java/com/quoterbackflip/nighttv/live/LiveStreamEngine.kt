@@ -72,7 +72,7 @@ object LiveStreamEngine {
     private var appContext: Context? = null
     private var stream: MultiStream? = null
     private var player: ExoPlayer? = null
-    private var overlay: ImageObjectFilterRender? = null
+    private var overlay: LiveOverlayFilter? = null
     private var destinations: List<LiveDestinationSettings> = emptyList()
     private var secrets: List<String> = emptyList()
     private val connected = mutableSetOf<Int>()
@@ -171,7 +171,7 @@ object LiveStreamEngine {
             val audioOk = multi.prepareAudio(LivePolicy.AUDIO_SAMPLE_RATE, true, LivePolicy.AUDIO_KBPS * 1000)
             check(videoOk && audioOk) { "Der Video- oder Audio-Encoder dieses Geräts unterstützt 720p/AAC nicht." }
             multi.getGlInterface().setForceRender(true, LivePolicy.FPS)
-            val filter = ImageObjectFilterRender()
+            val filter = LiveOverlayFilter()
             multi.getGlInterface().addFilter(filter)
             overlay = filter
             showOverlay(LiveOverlayRenderer.standby("Gleich geht's los …"))
@@ -545,7 +545,7 @@ object LiveStreamEngine {
 
     private fun showOverlay(bitmap: Bitmap) {
         val filter = overlay ?: return
-        filter.setImage(bitmap)
+        filter.post(bitmap)
         filter.setScale(100f, 100f)
         filter.setPosition(0f, 0f)
     }

@@ -56,15 +56,36 @@ object RightsGate {
         return when (provider) {
             ProviderId.COMMONS, ProviderId.COMMONS_CC -> host == "upload.wikimedia.org" && videoExtensions.containsMatchIn(path)
             ProviderId.INTERNET_ARCHIVE, ProviderId.PRELINGER, ProviderId.OPEN_SOURCE_MOVIES, ProviderId.FEDFLIX -> {
+                // archive.org/download/<id>/<datei> – Dateien dürfen auch in Unterordnern liegen.
                 val parts = path.split('/').filter(String::isNotBlank)
-                host == "archive.org" && parts.size == 3 && parts[0] == "download" &&
-                    parts[1].matches(Regex("[A-Za-z0-9._-]{1,120}")) && videoExtensions.containsMatchIn(parts[2])
+                host == "archive.org" && parts.size in 3..6 && parts[0] == "download" &&
+                    parts[1].matches(Regex("[A-Za-z0-9._-]{1,120}")) && parts.none { it == ".." || it == "." } &&
+                    videoExtensions.containsMatchIn(parts.last())
             }
             ProviderId.CCC_MEDIA -> host == "cdn.media.ccc.de" && path.endsWith(".mp4", ignoreCase = true)
             ProviderId.PEERTUBE -> host in peerTubeInstances && validPeerTubeFilePath(path)
             ProviderId.BLENDER_OPEN_MOVIES -> host == "video.blender.org" &&
                 Regex("^/object-storage/web_videos/[0-9a-f-]{36}-[0-9]{3,4}\\.mp4$", RegexOption.IGNORE_CASE).matches(path)
             ProviderId.NASA -> host == "images-assets.nasa.gov" && path.endsWith(".mp4", ignoreCase = true)
+        }
+    }
+
+    /** Erster Grund, warum ein Video nicht gesendet werden darf – null heißt: darf. Für verständliche Meldungen. */
+    fun blockReason(item: MediaItem): String? {
+        val review = item.rightsReview
+        val license = "${item.licenseName} ${item.licenseId} ${item.licenseUrl}"
+        return when {
+            canPlay(item) -> null
+            resolvePlayableStreamUrl(item).isBlank() -> "keine Datei, die am Handy läuft"
+            item.durationSeconds <= 0 -> "Länge unbekannt"
+            item.durationSeconds > 150L * 60L -> "länger als 150 Minuten (${item.durationSeconds / 60} Min.)"
+            item.durationSeconds < 20L * 60L && !(item.shortDurationException && item.shortDurationExceptionReviewedAt.isNotBlank()) -> "kürzer als 20 Minuten"
+            Regex("(?i)(creativecommons\\.org/licenses/by-nc|\\bnon[- ]commercial\\b|\\bnc[- ]by\\b)").containsMatchIn(license) -> "Lizenz verbietet kommerzielle Nutzung (NC)"
+            item.rightsEvidenceUrl.isNotBlank() && normalizeHttps(item.rightsEvidenceUrl).isBlank() -> "Rechte-Nachweis-Link ungültig"
+            item.source.isBlank() -> "Quelle fehlt"
+            item.noDerivatives && !review.noDerivativesTermsChecked -> "ND-Lizenz nicht geprüft"
+            item.workflowArea == WorkflowArea.ARCHIVE -> "liegt im Archiv"
+            else -> "Freigabe unvollständig"
         }
     }
 

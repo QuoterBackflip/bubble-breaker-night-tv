@@ -698,12 +698,14 @@ fun NightTvApp() {
                             val approvedItem = com.quoterbackflip.nighttv.data.ApprovalRules.quickApprove(
                                 item.copy(genre = com.quoterbackflip.nighttv.live.ProgramPlanner.normalizeTopic(topic)), kick, twitch, Instant.now().toString()
                             )
-                            if (RightsGate.canPlay(approvedItem)) {
+                            val reason = RightsGate.blockReason(approvedItem)
+                            if (reason == null) {
                                 persistCatalog(catalog.map { if (it.id == item.id) approvedItem else it })
                                 statusMessage = "Freigegeben und in der Sendeliste: ${item.title}"
                             } else {
-                                statusMessage = "„${item.title}“ hat keine abspielbare Datei – bitte ablehnen."
+                                statusMessage = "„${item.title}“: $reason – bitte ablehnen."
                             }
+                            reason
                         },
                         onReject = { item ->
                             persistRejected(rejectedKeys + item.externalKey)
