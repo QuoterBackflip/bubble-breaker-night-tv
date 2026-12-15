@@ -61,14 +61,14 @@ class LiveSettingsStore(context: Context) {
         return generator.generateKey()
     }
 
-    private fun encrypt(plain: String): String {
+    internal fun encrypt(plain: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey())
         val payload = cipher.iv + cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         return Base64.encodeToString(payload, Base64.NO_WRAP)
     }
 
-    private fun decrypt(encoded: String): String? = runCatching {
+    internal fun decrypt(encoded: String): String? = runCatching {
         val payload = Base64.decode(encoded, Base64.NO_WRAP)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, payload, 0, IV_BYTES))

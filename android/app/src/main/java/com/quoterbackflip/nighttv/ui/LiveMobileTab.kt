@@ -292,6 +292,81 @@ fun LiveMobileTab(
             }
         }
 
+        // --- Streamtitel automatisch (Kick) ---------------------------------------------
+        val kickAuthStore = remember(context) { com.quoterbackflip.nighttv.live.KickAuthStore(context) }
+        var kickAuth by remember { mutableStateOf(kickAuthStore.load()) }
+        var kickLoginUrl by remember { mutableStateOf<String?>(null) }
+        var kickAuthMessage by remember { mutableStateOf("") }
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
+            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Streamtitel automatisch (Kick)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = kickAuth.enabled, onCheckedChange = { checked ->
+                        kickAuth = kickAuth.copy(enabled = checked); kickAuthStore.save(kickAuth)
+                    })
+                }
+                Text(
+                    if (kickAuth.loggedIn) "✓ Bei Kick angemeldet" else "Nicht angemeldet",
+                    fontSize = 13.sp, color = if (kickAuth.loggedIn) Color(0xFF34D399) else Color(0xFFFBBF24)
+                )
+                OutlinedTextField(
+                    value = kickAuth.template,
+                    onValueChange = { kickAuth = kickAuth.copy(template = it.take(140)); kickAuthStore.save(kickAuth) },
+                    label = { Text("Titel-Vorlage ({thema}, {titel})") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = kickAuth.clientId,
+                    onValueChange = { kickAuth = kickAuth.copy(clientId = it.trim()); kickAuthStore.save(kickAuth) },
+                    label = { Text("Kick Client-ID") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = kickAuth.clientSecret,
+                    onValueChange = { kickAuth = kickAuth.copy(clientSecret = it.trim()); kickAuthStore.save(kickAuth) },
+                    label = { Text("Kick Client-Secret") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { kickLoginUrl = com.quoterbackflip.nighttv.live.KickTitleUpdater.buildLoginUrl(context, kickAuth.clientId) },
+                        enabled = kickAuth.configured
+                    ) { Text(if (kickAuth.loggedIn) "Neu anmelden" else "Bei Kick anmelden") }
+                    if (kickAuth.loggedIn) {
+                        OutlinedButton(onClick = {
+                            com.quoterbackflip.nighttv.live.KickTitleUpdater.logout(context); kickAuth = kickAuthStore.load(); kickAuthMessage = "Abgemeldet."
+                        }) { Text("Abmelden") }
+                    }
+                }
+                if (kickAuthMessage.isNotBlank()) Text(kickAuthMessage, fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                Text(
+                    "Einmalig: Auf kick.com → Einstellungen → Developer eine App anlegen. Als Redirect-URL genau " +
+                        "${com.quoterbackflip.nighttv.live.KickTitleUpdater.REDIRECT_URI} eintragen, die Berechtigungen „Kanal lesen“ und „Kanal schreiben“ " +
+                        "(channel:read, channel:write) wählen, dann Client-ID und Client-Secret hier einfügen und anmelden. " +
+                        "Der Titel wird bei jedem neuen Themenblock geändert, höchstens alle 2 Minuten.",
+                    fontSize = 11.sp, color = Color(0xFF94A3B8)
+                )
+            }
+        }
+        kickLoginUrl?.let { url ->
+            KickLoginDialog(
+                loginUrl = url,
+                onRedirect = { redirect ->
+                    kickLoginUrl = null
+                    kickAuthMessage = "Melde an …"
+                    com.quoterbackflip.nighttv.live.KickTitleUpdater.finishLogin(context, redirect) { error ->
+                        kickAuth = kickAuthStore.load()
+                        kickAuthMessage = error ?: "Angemeldet – der Titel wird ab dem nächsten Themenblock gesetzt."
+                    }
+                },
+                onDismiss = { kickLoginUrl = null }
+            )
+        }
+
         // --- Automatik: Nachtmodus & Auto-Freigabe ------------------------------------
         Card(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),

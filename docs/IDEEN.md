@@ -22,7 +22,7 @@ Arbeitsweise: Code ändern und Ideen sammeln – eine neue APK nur auf ausdrück
 
 ## To-do
 
-- [ ] Streamtitel automatisch ans laufende Thema anpassen (braucht Anmeldung: Twitch-App/Kick-App anlegen)
+- [x] Streamtitel automatisch (Kick) – Kick-Developer-App nötig; Twitch noch offen
 - [ ] Follows / Abos: Dank im Bild (braucht dieselbe Anmeldung; Kick unsicher)
 - [ ] Wunsch-Bonus: Kriterien noch offen (nicht unbedingt Follower)
 - [x] Warteschleife statt Abbruch, wenn mehrere Clips hintereinander scheitern

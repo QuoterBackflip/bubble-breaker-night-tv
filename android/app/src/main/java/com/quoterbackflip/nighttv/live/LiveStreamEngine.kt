@@ -371,6 +371,19 @@ object LiveStreamEngine {
         blockTopic = topic
         playedInBlock.clear()
         appendLog("Neuer Themenblock: $topic ($reason)")
+        updateKickTitle("")
+    }
+
+    /** Kick-Streamtitel ans laufende Thema anpassen (nur wenn eingeschaltet, angemeldet und Kick aktiv). */
+    private fun updateKickTitle(clip: String) {
+        val context = appContext ?: return
+        if (destinations.none { it.id == LiveDestinationId.KICK }) return
+        val auth = KickAuthStore(context).load()
+        if (!auth.enabled || !auth.loggedIn) return
+        if (clip.isNotBlank() && !auth.template.contains("{titel}")) return
+        val title = KickTitleUpdater.render(auth.template, blockTopic, clip.ifBlank { clipTitle.orEmpty() })
+        val token = generation
+        KickTitleUpdater.request(context, title) { line -> if (token == generation) appendLog(line) }
     }
 
     private fun startClip(item: MediaItem) {
@@ -385,6 +398,7 @@ object LiveStreamEngine {
         clipTitle = item.title
         clipLowerThird = lowerThird
         inClip = true
+        updateKickTitle(item.title)
         titleVisible = true
         pollNote = ""
 
