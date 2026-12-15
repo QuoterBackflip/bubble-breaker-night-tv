@@ -377,13 +377,18 @@ object LiveStreamEngine {
     /** Kick-Streamtitel ans laufende Thema anpassen (nur wenn eingeschaltet, angemeldet und Kick aktiv). */
     private fun updateKickTitle(clip: String) {
         val context = appContext ?: return
-        if (destinations.none { it.id == LiveDestinationId.KICK }) return
         val auth = KickAuthStore(context).load()
-        if (!auth.enabled || !auth.loggedIn) return
+        // Die Vorlage gilt für Kick und Twitch.
         if (clip.isNotBlank() && !auth.template.contains("{titel}")) return
         val title = KickTitleUpdater.render(auth.template, blockTopic, clip.ifBlank { clipTitle.orEmpty() })
         val token = generation
-        KickTitleUpdater.request(context, title) { line -> if (token == generation) appendLog(line) }
+        if (destinations.any { it.id == LiveDestinationId.KICK } && auth.enabled && auth.loggedIn) {
+            KickTitleUpdater.request(context, title) { line -> if (token == generation) appendLog(line) }
+        }
+        val twitch = TwitchAuthStore(context).load()
+        if (destinations.any { it.id == LiveDestinationId.TWITCH } && twitch.enabled && twitch.loggedIn) {
+            TwitchTitleUpdater.request(context, title) { line -> if (token == generation) appendLog(line) }
+        }
     }
 
     private fun startClip(item: MediaItem) {

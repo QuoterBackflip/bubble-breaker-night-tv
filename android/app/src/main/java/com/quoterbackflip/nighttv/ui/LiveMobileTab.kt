@@ -316,7 +316,7 @@ fun LiveMobileTab(
                 OutlinedTextField(
                     value = kickAuth.template,
                     onValueChange = { kickAuth = kickAuth.copy(template = it.take(140)); kickAuthStore.save(kickAuth) },
-                    label = { Text("Titel-Vorlage ({thema}, {titel})") },
+                    label = { Text("Titel-Vorlage für Kick und Twitch ({thema}, {titel})") },
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -365,6 +365,74 @@ fun LiveMobileTab(
                 },
                 onDismiss = { kickLoginUrl = null }
             )
+        }
+
+        // --- Streamtitel automatisch (Twitch) -------------------------------------------
+        val twitchAuthStore = remember(context) { com.quoterbackflip.nighttv.live.TwitchAuthStore(context) }
+        var twitchAuth by remember { mutableStateOf(twitchAuthStore.load()) }
+        var twitchCode by remember { mutableStateOf<com.quoterbackflip.nighttv.live.TwitchTitleUpdater.DeviceCode?>(null) }
+        var twitchAuthMessage by remember { mutableStateOf("") }
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
+            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Streamtitel automatisch (Twitch)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = twitchAuth.enabled, onCheckedChange = { checked ->
+                        twitchAuth = twitchAuth.copy(enabled = checked); twitchAuthStore.save(twitchAuth)
+                    })
+                }
+                Text(
+                    if (twitchAuth.loggedIn) "✓ Bei Twitch angemeldet als ${twitchAuth.login}" else "Nicht angemeldet",
+                    fontSize = 13.sp, color = if (twitchAuth.loggedIn) Color(0xFF34D399) else Color(0xFFFBBF24)
+                )
+                OutlinedTextField(
+                    value = twitchAuth.clientId,
+                    onValueChange = { twitchAuth = twitchAuth.copy(clientId = it.trim()); twitchAuthStore.save(twitchAuth) },
+                    label = { Text("Twitch Client-ID") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            twitchAuthMessage = "Hole Code von Twitch …"
+                            com.quoterbackflip.nighttv.live.TwitchTitleUpdater.startLogin(
+                                context,
+                                onCode = { code ->
+                                    twitchCode = code
+                                    twitchAuthMessage = "Bestätige auf Twitch den Code ${code.userCode}."
+                                    runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(code.verificationUri))) }
+                                },
+                                done = { error ->
+                                    twitchCode = null
+                                    twitchAuth = twitchAuthStore.load()
+                                    twitchAuthMessage = error?.let { "Anmeldung fehlgeschlagen: $it" } ?: "Angemeldet – der Titel wird ab dem nächsten Themenblock gesetzt."
+                                }
+                            )
+                        },
+                        enabled = twitchAuth.clientId.isNotBlank() && twitchCode == null
+                    ) { Text(if (twitchAuth.loggedIn) "Neu anmelden" else "Bei Twitch anmelden") }
+                    if (twitchCode != null) {
+                        OutlinedButton(onClick = { com.quoterbackflip.nighttv.live.TwitchTitleUpdater.cancelLogin(); twitchCode = null; twitchAuthMessage = "Abgebrochen." }) { Text("Abbrechen") }
+                    } else if (twitchAuth.loggedIn) {
+                        OutlinedButton(onClick = {
+                            com.quoterbackflip.nighttv.live.TwitchTitleUpdater.logout(context); twitchAuth = twitchAuthStore.load(); twitchAuthMessage = "Abgemeldet."
+                        }) { Text("Abmelden") }
+                    }
+                }
+                twitchCode?.let { code ->
+                    Text("Code: ${code.userCode}", fontWeight = FontWeight.Bold, fontSize = 22.sp, color = Color(0xFFC8FA72))
+                    Text("Der Browser öffnet twitch.tv/activate – dort anmelden, Code bestätigen und „Autorisieren“ tippen. Danach zurück in die App, sie merkt es von selbst.", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                }
+                if (twitchAuthMessage.isNotBlank()) Text(twitchAuthMessage, fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                Text(
+                    "Einmalig: Auf dev.twitch.tv/console eine Anwendung registrieren – OAuth-Redirect-URL http://localhost, " +
+                        "Kategorie z. B. „Broadcaster Suite“, Clienttyp „Öffentlich“ (Public). Die Client-ID hier einfügen und anmelden. " +
+                        "Es wird kein Client-Secret gebraucht. Die Titel-Vorlage steht oben im Kick-Bereich und gilt für beide.",
+                    fontSize = 11.sp, color = Color(0xFF94A3B8)
+                )
+            }
         }
 
         // --- Automatik: Nachtmodus & Auto-Freigabe ------------------------------------

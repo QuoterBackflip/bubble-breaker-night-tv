@@ -22,7 +22,7 @@ Arbeitsweise: Code ändern und Ideen sammeln – eine neue APK nur auf ausdrück
 
 ## To-do
 
-- [x] Streamtitel automatisch (Kick) – Kick-Developer-App nötig; Twitch noch offen
+- [x] Streamtitel automatisch (Kick + Twitch) – je eine Developer-App nötig
 - [ ] Follows / Abos: Dank im Bild (braucht dieselbe Anmeldung; Kick unsicher)
 - [ ] Wunsch-Bonus: Kriterien noch offen (nicht unbedingt Follower)
 - [x] Warteschleife statt Abbruch, wenn mehrere Clips hintereinander scheitern
