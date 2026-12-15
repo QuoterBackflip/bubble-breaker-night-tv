@@ -1,6 +1,7 @@
 package com.quoterbackflip.nighttv.live
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -61,6 +62,14 @@ class ChatPollTest {
         assertEquals("anna" to "2", ChatBridge.parseTwitch(":anna!anna@anna.tmi.twitch.tv PRIVMSG #kanal :2"))
         assertEquals("ben" to "!skip jetzt", ChatBridge.parseTwitch("@badge-info=;color=#FF0000 :ben!ben@ben.tmi.twitch.tv PRIVMSG #kanal :!skip jetzt"))
         assertNull(ChatBridge.parseTwitch(":tmi.twitch.tv 001 justinfan1 :Welcome"))
+    }
+
+    @Test
+    fun twitchModsAreRecognized() {
+        assertTrue(ChatBridge.twitchIsMod("@badges=moderator/1,subscriber/12;mod=1 :ben!ben@ben.tmi.twitch.tv PRIVMSG #k :!skip"))
+        assertTrue(ChatBridge.twitchIsMod("@badges=broadcaster/1;mod=0 :me!me@me.tmi.twitch.tv PRIVMSG #k :!skip"))
+        assertFalse(ChatBridge.twitchIsMod("@badges=subscriber/3;mod=0 :x!x@x.tmi.twitch.tv PRIVMSG #k :!skip"))
+        assertFalse(ChatBridge.twitchIsMod(":x!x@x.tmi.twitch.tv PRIVMSG #k :!skip"))
     }
 
     @Test

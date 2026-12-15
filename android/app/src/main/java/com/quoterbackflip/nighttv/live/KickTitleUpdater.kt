@@ -68,7 +68,7 @@ class KickAuthStore(context: Context) {
  */
 object KickTitleUpdater {
     const val REDIRECT_URI = "http://localhost/nighttv-callback"
-    const val DEFAULT_TEMPLATE = "Night-TV 24/7 · Jetzt: {thema} · Wünsch dir ein Thema: !wunsch"
+    const val DEFAULT_TEMPLATE = "Night-TV 24/7 · Jetzt: {thema}"
     private const val MIN_INTERVAL_MS = 2 * 60_000L
 
     private val main = Handler(Looper.getMainLooper())

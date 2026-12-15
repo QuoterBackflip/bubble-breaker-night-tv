@@ -191,7 +191,7 @@ object LiveStreamEngine {
             scheduleTick(token)
             if (pollEnabled || greeter != null) {
                 chat = ChatBridge(
-                    onMessage = { platform, user, text -> if (token == generation) onChatMessage(platform, user, text) },
+                    onMessage = { platform, user, text, isMod -> if (token == generation) onChatMessage(platform, user, text, isMod) },
                     onStatus = { line -> if (token == generation) appendLog(line) }
                 ).also { it.start(chatSettings) }
             }
@@ -434,7 +434,7 @@ object LiveStreamEngine {
     private fun renderClipOverlay() {
         if (!_status.value.isActive || !inClip) return
         val p = poll?.takeIf { it.options.isNotEmpty() }
-        val view = p?.let { LiveOverlayRenderer.PollView(it.options.map { o -> o.title }, it.counts, it.skipCount, it.neededSkips, pollNote, heading = "Nächstes Thema?") }
+        val view = p?.let { LiveOverlayRenderer.PollView(it.options.map { o -> o.title }, it.counts, it.skipCount, if (chatSettingsNow.modCommandsOnly) 0 else it.neededSkips, pollNote, heading = "Nächstes Thema?") }
         showOverlay(LiveOverlayRenderer.clipOverlay(if (titleVisible) clipTitle else null, clipLowerThird, view, greetingName, bannerText()))
         val all = poll
         _status.value = _status.value.copy(
@@ -447,8 +447,9 @@ object LiveStreamEngine {
         )
     }
 
-    private fun onChatMessage(platform: String, user: String, text: String) {
+    private fun onChatMessage(platform: String, user: String, text: String, isMod: Boolean) {
         if (!_status.value.isActive) return
+        val modOnly = chatSettingsNow.modCommandsOnly
         if (greeter?.onChatter(platform, user) == true) appendLog("Neu im Chat: $user ($platform)")
         val key = "$platform:${user.lowercase()}"
         val lower = text.trim().lowercase()
@@ -458,8 +459,17 @@ object LiveStreamEngine {
             val vote = when (lower) { "!top", "👍", "+1" -> 1; "!flop", "👎", "-1" -> -1; else -> 0 }
             if (vote != 0) { round.votes[key] = vote; scheduleOverlayRefresh(); return }
         }
-        // Themenwunsch
-        ViewerStore.parseWish(text)?.let { topic ->
+        // Mod-Befehl !skip: ein Moderator reicht, sofort weiter.
+        if (modOnly && lower in setOf("!skip", "!weiter", "!next", "!nächstes")) {
+            if (isMod) {
+                appendLog("$user (Mod) überspringt den Clip")
+                failuresInRow = 0
+                playNext()
+            }
+            return
+        }
+        // Themenwunsch (bei „nur Mods“ von allen anderen ignoriert)
+        ViewerStore.parseWish(text)?.takeIf { !modOnly || isMod }?.let { topic ->
             val now = System.currentTimeMillis()
             if (now - (lastWishAt[key] ?: 0L) < WISH_COOLDOWN_MS) return
             lastWishAt[key] = now

@@ -26,7 +26,9 @@ data class ChatSettings(
     val nightStartHour: Int = 0,
     val nightEndHour: Int = 8,
     /** Auto-Freigabe sicherer Quellen ohne Prüfung – nur für Kick. */
-    val autoApproveKick: Boolean = false
+    val autoApproveKick: Boolean = false,
+    /** !skip und !wunsch nur für Moderatoren und Kanalinhaber (nicht öffentlich beworben). */
+    val modCommandsOnly: Boolean = true
 ) {
     fun isNight(hour: Int): Boolean = nightMode && if (nightStartHour <= nightEndHour) hour in nightStartHour until nightEndHour
         else hour >= nightStartHour || hour < nightEndHour
@@ -43,7 +45,8 @@ class ChatSettingsStore(context: Context) {
         nightMode = prefs.getBoolean("nightMode", true),
         nightStartHour = prefs.getInt("nightStartHour", 0).coerceIn(0, 23),
         nightEndHour = prefs.getInt("nightEndHour", 8).coerceIn(0, 23),
-        autoApproveKick = prefs.getBoolean("autoApproveKick", false)
+        autoApproveKick = prefs.getBoolean("autoApproveKick", false),
+        modCommandsOnly = prefs.getBoolean("modCommandsOnly", true)
     )
 
     fun save(settings: ChatSettings) {
@@ -56,6 +59,7 @@ class ChatSettingsStore(context: Context) {
             .putInt("nightStartHour", settings.nightStartHour.coerceIn(0, 23))
             .putInt("nightEndHour", settings.nightEndHour.coerceIn(0, 23))
             .putBoolean("autoApproveKick", settings.autoApproveKick)
+            .putBoolean("modCommandsOnly", settings.modCommandsOnly)
             .apply()
     }
 
@@ -72,7 +76,7 @@ class ChatSettingsStore(context: Context) {
  * Es wird nichts in den Chat geschrieben. Nachrichten kommen auf dem Main-Thread an.
  */
 class ChatBridge(
-    private val onMessage: (platform: String, user: String, text: String) -> Unit,
+    private val onMessage: (platform: String, user: String, text: String, isMod: Boolean) -> Unit,
     private val onStatus: (String) -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -114,6 +118,8 @@ class ChatBridge(
         val request = Request.Builder().url("wss://irc-ws.chat.twitch.tv:443").build()
         twitch = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                // Tags anfordern, damit Moderatoren/Kanalinhaber erkennbar sind (badges=moderator/1, broadcaster/1).
+                webSocket.send("CAP REQ :twitch.tv/tags")
                 webSocket.send("PASS SCHMOOPIIE")
                 webSocket.send("NICK justinfan${(10000..99999).random()}")
                 webSocket.send("JOIN #$channel")
@@ -123,7 +129,7 @@ class ChatBridge(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 text.split("\r\n").filter(String::isNotBlank).forEach { line ->
                     if (line.startsWith("PING")) { webSocket.send(line.replaceFirst("PING", "PONG")); return@forEach }
-                    parseTwitch(line)?.let { (user, msg) -> deliver("twitch", user, msg) }
+                    parseTwitch(line)?.let { (user, msg) -> deliver("twitch", user, msg, twitchIsMod(line) || user.equals(settings.twitchChannel, true)) }
                 }
             }
 
@@ -230,8 +236,13 @@ class ChatBridge(
                     "pusher:ping" -> webSocket.send("{\"event\":\"pusher:pong\",\"data\":{}}")
                     "App\\Events\\ChatMessageEvent" -> {
                         val data = runCatching { JSONObject(envelope.optString("data")) }.getOrNull() ?: return
-                        val user = data.optJSONObject("sender")?.optString("username").orEmpty()
-                        deliver("kick", user, data.optString("content"))
+                        val sender = data.optJSONObject("sender")
+                        val user = sender?.optString("username").orEmpty()
+                        val badges = sender?.optJSONObject("identity")?.optJSONArray("badges")
+                        val mod = badges != null && (0 until badges.length()).any { i ->
+                            badges.optJSONObject(i)?.optString("type") in setOf("moderator", "broadcaster")
+                        } || sender?.optString("slug").equals(settings.kickChannel, true)
+                        deliver("kick", user, data.optString("content"), mod)
                     }
                 }
             }
@@ -262,9 +273,9 @@ class ChatBridge(
         }, 60_000)
     }
 
-    private fun deliver(platform: String, user: String, text: String) {
+    private fun deliver(platform: String, user: String, text: String, isMod: Boolean = false) {
         if (user.isBlank() || text.isBlank()) return
-        main.post { if (running) onMessage(platform, user, text.take(200)) }
+        main.post { if (running) onMessage(platform, user, text.take(200), isMod) }
     }
 
     private fun status(text: String) = main.post { if (running) onStatus(text) }
@@ -292,6 +303,14 @@ class ChatBridge(
                 if (hit != null) return hit
             }
             return null
+        }
+
+        /** Moderator oder Kanalinhaber laut IRC-Tags („@badges=moderator/1,…;mod=1 …“). */
+        fun twitchIsMod(line: String): Boolean {
+            if (!line.startsWith("@")) return false
+            val tags = line.substringBefore(' ').removePrefix("@").split(';').associate { it.substringBefore('=') to it.substringAfter('=', "") }
+            val badges = tags["badges"].orEmpty()
+            return tags["mod"] == "1" || badges.contains("moderator/") || badges.contains("broadcaster/")
         }
 
         /** „:name!name@name.tmi.twitch.tv PRIVMSG #kanal :text“ → (name, text) */

@@ -92,7 +92,9 @@ object LiveOverlayRenderer {
             y += rowH
         }
         y += 22f
-        canvas.drawText("Tippe 1–${poll.titles.size} in den Chat · !skip: ${poll.skipCount}/${poll.skipNeeded}", left + pad, y, small)
+        // !skip nur zeigen, wenn alle es benutzen dürfen (skipNeeded > 0).
+        val footer = if (poll.skipNeeded > 0) "Tippe 1–${poll.titles.size} in den Chat · !skip: ${poll.skipCount}/${poll.skipNeeded}" else "Tippe 1–${poll.titles.size} in den Chat"
+        canvas.drawText(footer, left + pad, y, small)
         if (poll.note.isNotBlank()) {
             y += 24f
             canvas.drawText(TextUtils.ellipsize(poll.note, small, POLL_W - 2 * pad, TextUtils.TruncateAt.END).toString(), left + pad, y, small)

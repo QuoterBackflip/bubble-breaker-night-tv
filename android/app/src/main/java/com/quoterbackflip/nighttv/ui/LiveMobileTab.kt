@@ -237,6 +237,12 @@ fun LiveMobileTab(
                     })
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("!skip und !wunsch nur für Mods", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = chatSettings.modCommandsOnly, enabled = !active, onCheckedChange = { checked ->
+                        chatSettings = chatSettings.copy(modCommandsOnly = checked); chatStore.save(chatSettings)
+                    })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Begrüßungs-Bot (neuester Zuschauer, max. alle 5 Min.)", fontSize = 13.sp, modifier = Modifier.weight(1f))
                     Switch(checked = chatSettings.greetEnabled, enabled = !active, onCheckedChange = { checked ->
                         chatSettings = chatSettings.copy(greetEnabled = checked); chatStore.save(chatSettings)
@@ -262,7 +268,9 @@ fun LiveMobileTab(
                     "Gesendet wird in Themenblöcken zu je 3 Videos. In den letzten 10 Minuten des letzten Videos eines Blocks stehen oben rechts drei Themen zur Wahl – " +
                         "Zuschauer tippen 1, 2 oder 3, das Gewinnerthema läuft als nächster Block. In der letzten Minute erscheint „Gleich im Programm“. " +
                         "Chat-Befehle: !wunsch Thema (neues Thema wünschen – die App sucht Videos, du prüfst sie, danach laufen sie als Nächstes), " +
-                        "!top / !flop (in den ersten 90 s bewertet den vorigen Clip – beliebte laufen öfter), !skip (zwei Zuschauer überspringen den Clip). " +
+                        "!top / !flop (in den ersten 90 s bewertet den vorigen Clip – beliebte laufen öfter), !skip (Clip überspringen). " +
+                        "Mit „nur für Mods“: !skip und !wunsch wirken nur bei Moderatoren und dir selbst, ein Mod-!skip springt sofort weiter, im Bild steht nichts davon. " +
+                        "Ohne: alle dürfen, !skip braucht zwei Zuschauer – Twitch und Kick zählen zusammen. " +
                         "Der Begrüßungs-Bot zeigt höchstens alle 5 Minuten „Willkommen, Name!“ im Bild – für die Person, die zuletzt zum ersten Mal geschrieben hat. " +
                         "Der Chat wird nur gelesen, die App schreibt nichts hinein. Falls Kick den Kanalnamen blockiert, trag die Chatroom-ID (nur Ziffern) ein.",
                     fontSize = 11.sp,
