@@ -81,6 +81,10 @@ object LiveStreamEngine {
     private var currentId: String? = null
     private var lastTopic = ""
     private var failuresInRow = 0
+    /** Fehlversuche je Ziel seit der letzten erfolgreichen Verbindung (für die Wartezeit bis zum nächsten Versuch). */
+    private val reconnectAttempts = mutableMapOf<Int, Int>()
+    private val reconnectPending = mutableSetOf<Int>()
+    private var logFile: java.io.File? = null
     private var shuffle = false
     private var lowerThirdEnabled = true
     private var bumperEnabled = true
@@ -152,6 +156,9 @@ object LiveStreamEngine {
             log = listOf(stamp("Live startet: ${ready.joinToString(" + ") { it.id.label }}"))
         )
 
+        logFile = java.io.File(context.applicationContext.filesDir, "live-log.txt")
+        reconnectAttempts.clear(); reconnectPending.clear()
+        persistLog(_status.value.log.lastOrNull().orEmpty())
         try {
             val audioSource = PlayerAudioSource()
             val exo = buildPlayer(context.applicationContext, audioSource, settings.phoneAudio, settings.fillScreen)
@@ -252,11 +259,8 @@ object LiveStreamEngine {
                     if (!_status.value.isActive) return
                     failuresInRow += 1
                     appendLog("Clip „${_status.value.currentTitle}“ nicht abspielbar: ${error.errorCodeName}")
-                    if (failuresInRow >= LivePolicy.MAX_FAILURES_IN_ROW) {
-                        finish(LivePhase.ERROR, "Drei Clips hintereinander ließen sich nicht abspielen. Live-Sendung beendet.")
-                    } else {
-                        main.postDelayed({ if (_status.value.isActive) playNext() }, 1500)
-                    }
+                    if (failuresInRow >= LivePolicy.MAX_FAILURES_IN_ROW) pauseAndRetry("Drei Clips hintereinander ließen sich nicht abspielen")
+                    else main.postDelayed({ if (_status.value.isActive) playNext() }, 1500)
                 }
             })
         }
@@ -340,7 +344,7 @@ object LiveStreamEngine {
             currentId = chosen.id
             failuresInRow += 1
             appendLog("„${chosen.title}“ hat keine abspielbare Quelle – übersprungen.")
-            if (failuresInRow >= LivePolicy.MAX_FAILURES_IN_ROW) finish(LivePhase.ERROR, "Keine abspielbaren Quellen gefunden. Live-Sendung beendet.")
+            if (failuresInRow >= LivePolicy.MAX_FAILURES_IN_ROW) pauseAndRetry("Keine abspielbaren Quellen gefunden")
             else main.post { playNext() }
             return
         }
@@ -551,6 +555,7 @@ object LiveStreamEngine {
         override fun onConnectionStarted(url: String) {}
         override fun onConnectionSuccess() = onMain {
             connected += index; failed -= index
+            reconnectAttempts.remove(index); reconnectPending.remove(index)
             updateDestination(index, "verbunden")
             appendLog("${destinations[index].id.label}: verbunden")
             _status.value = _status.value.copy(phase = LivePhase.LIVE)
@@ -561,6 +566,8 @@ object LiveStreamEngine {
                 connected -= index
                 updateDestination(index, "getrennt")
                 appendLog("${destinations[index].id.label}: Verbindung getrennt")
+                // Unerwartet getrennt (wir haben nicht selbst gestoppt) → neu verbinden.
+                scheduleReconnect(index, "Verbindung getrennt")
             }
         }
         override fun onAuthError() = onMain { handleFailure(index, "Streamschlüssel oder Server-Adresse abgelehnt") }
@@ -578,11 +585,55 @@ object LiveStreamEngine {
             appendLog("$label: $safeReason – neuer Versuch in 5 s")
             return
         }
-        failed += index
-        updateDestination(index, "fehlgeschlagen")
         appendLog("$label: $safeReason")
-        runCatching { multi.stopStream(MultiType.RTMP, index) }
-        if (failed.size == destinations.size) finish(LivePhase.ERROR, "Keine Plattform erreichbar: $safeReason")
+        // Abgelehnter Schlüssel ist endgültig; alles andere (Netz weg, DSL-Neueinwahl, Server-Abbruch) wird ewig neu versucht.
+        if (reason.contains("Streamschlüssel")) {
+            failed += index
+            updateDestination(index, "fehlgeschlagen")
+            runCatching { multi.stopStream(MultiType.RTMP, index) }
+            if (failed.size == destinations.size) finish(LivePhase.ERROR, "Keine Plattform erreichbar: $safeReason")
+            return
+        }
+        scheduleReconnect(index, safeReason)
+    }
+
+    /**
+     * Verbindung zu einem Ziel neu aufbauen, solange die Sendung läuft – ohne Obergrenze.
+     * Wartezeit wächst: 10 s, 20 s, 40 s … höchstens 2 Minuten.
+     */
+    private fun scheduleReconnect(index: Int, reason: String) {
+        val multi = stream ?: return
+        if (index in reconnectPending || index in failed) return
+        reconnectPending += index
+        val attempt = (reconnectAttempts[index] ?: 0) + 1
+        reconnectAttempts[index] = attempt
+        val delayMs = (10_000L shl (attempt - 1).coerceAtMost(4)).coerceAtMost(120_000L)
+        val label = destinations[index].id.label
+        updateDestination(index, "verbindet neu (Versuch $attempt) …")
+        appendLog("$label: $reason – Neuverbindung #$attempt in ${delayMs / 1000} s")
+        val token = generation
+        main.postDelayed({
+            if (token != generation || !_status.value.isActive || stream !== multi) return@postDelayed
+            reconnectPending -= index
+            if (index in connected) return@postDelayed
+            runCatching { multi.stopStream(MultiType.RTMP, index) }
+            runCatching {
+                multi.getStreamClient(MultiType.RTMP, index).setReTries(3)
+                multi.startStream(MultiType.RTMP, index, destinations[index].endpoint)
+            }.onFailure { scheduleReconnect(index, it.message ?: "Start fehlgeschlagen") }
+        }, delayMs)
+    }
+
+    /** Statt die Sendung zu beenden: Pausenbild zeigen und nach 30 s mit anderen Videos weitermachen. */
+    private fun pauseAndRetry(reason: String) {
+        appendLog("$reason – kurze Pause, in 30 s geht es weiter")
+        main.removeCallbacksAndMessages(OVERLAY_TOKEN)
+        inClip = false
+        player?.playWhenReady = false
+        showOverlay(LiveOverlayRenderer.standby("Kleine Pause – gleich geht's weiter …"))
+        failuresInRow = 0
+        recentIds.clear()
+        main.postAtTime({ if (_status.value.isActive) playNext() }, OVERLAY_TOKEN, android.os.SystemClock.uptimeMillis() + 30_000)
     }
 
     private fun updateDestination(index: Int, state: String) {
@@ -591,8 +642,28 @@ object LiveStreamEngine {
     }
 
     private fun appendLog(line: String) {
-        _status.value = _status.value.copy(log = (_status.value.log + stamp(LivePolicy.redact(line, secrets))).takeLast(40))
+        val stamped = stamp(LivePolicy.redact(line, secrets))
+        _status.value = _status.value.copy(log = (_status.value.log + stamped).takeLast(40))
+        persistLog(stamped)
     }
+
+    /** Protokoll zusätzlich in eine Datei, damit es nach einem Absturz noch lesbar ist (max. ~200 KB). */
+    private fun persistLog(line: String) {
+        val file = logFile ?: return
+        if (line.isBlank()) return
+        runCatching {
+            if (file.length() > 200_000) {
+                val keep = file.readLines().takeLast(800)
+                file.writeText(keep.joinToString("\n", postfix = "\n"))
+            }
+            file.appendText(SimpleDateFormat("dd.MM. ", Locale.GERMANY).format(Date()) + line + "\n")
+        }
+    }
+
+    /** Die letzten Zeilen des gespeicherten Protokolls (auch von früheren Sendungen / vor einem Absturz). */
+    fun savedLog(context: Context, lines: Int = 60): List<String> = runCatching {
+        java.io.File(context.applicationContext.filesDir, "live-log.txt").takeIf { it.exists() }?.readLines()?.takeLast(lines).orEmpty()
+    }.getOrDefault(emptyList())
 
     private fun stamp(line: String) = "${SimpleDateFormat("HH:mm:ss", Locale.GERMANY).format(Date())} $line"
 
@@ -620,6 +691,8 @@ object LiveStreamEngine {
         player?.let { runCatching { it.setVideoSurface(null); it.release() } }
         player = null
         appContext?.let { LiveStreamService.stop(it) }
+        persistLog(stamp(LivePolicy.redact(message, secrets)))
+        reconnectPending.clear()
         val log = (_status.value.log + stamp(LivePolicy.redact(message, secrets))).takeLast(40)
         _status.value = _status.value.copy(
             phase = phase,

@@ -380,6 +380,25 @@ fun LiveMobileTab(
             }
         }
 
+        // Nach einem Absturz oder Neustart der App: gespeichertes Protokoll der letzten Sendung zeigen.
+        if (!active && status.log.isEmpty()) {
+            val saved = remember { com.quoterbackflip.nighttv.live.LiveStreamEngine.savedLog(context, 40) }
+            if (saved.isNotEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0D121C)),
+                    border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("Gespeichertes Protokoll (letzte Sendung)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        saved.reversed().forEach {
+                            Text(it, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF94A3B8))
+                        }
+                    }
+                }
+            }
+        }
+
         if (status.log.isNotEmpty()) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF0D121C)),

@@ -25,7 +25,8 @@ Arbeitsweise: Code ändern und Ideen sammeln – eine neue APK nur auf ausdrück
 - [ ] Streamtitel automatisch ans laufende Thema anpassen (braucht Anmeldung: Twitch-App/Kick-App anlegen)
 - [ ] Follows / Abos: Dank im Bild (braucht dieselbe Anmeldung; Kick unsicher)
 - [ ] Wunsch-Bonus: Kriterien noch offen (nicht unbedingt Follower)
-- [ ] Warteschleife statt Abbruch, wenn mehrere Clips hintereinander scheitern
+- [x] Warteschleife statt Abbruch, wenn mehrere Clips hintereinander scheitern
+- [x] Endlose Neuverbindung bei Netz- oder Server-Abbruch; Protokoll wird gespeichert
 - [ ] Videos beim Aufnehmen in die Sendeliste kurz testen (startet es am Handy?)
 - [ ] Qualitätsfilter in der Suche (Länge, Auflösung, Beliebtheit)
 - [ ] Lieblingssammlungen merken und bevorzugt durchsuchen
