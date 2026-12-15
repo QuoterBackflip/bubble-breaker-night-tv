@@ -354,6 +354,42 @@ fun LiveMobileTab(
                         }) { Text("Abmelden") }
                     }
                 }
+                // Ausweg, wenn das eingebettete Fenster nicht lädt: im normalen Browser anmelden und die Adresse zurückkopieren.
+                var browserUrl by remember { mutableStateOf("") }
+                var pasted by remember { mutableStateOf("") }
+                TextButton(
+                    onClick = {
+                        val url = com.quoterbackflip.nighttv.live.KickTitleUpdater.buildLoginUrl(context, kickAuth.clientId)
+                        browserUrl = url
+                        runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+                    },
+                    enabled = kickAuth.configured
+                ) { Text("Fenster lädt nicht? Im Browser anmelden") }
+                if (browserUrl.isNotBlank()) {
+                    Text(
+                        "Im Browser anmelden und „Erlauben“ tippen. Danach zeigt der Browser eine Fehlerseite (localhost) – das ist richtig. " +
+                            "Die komplette Adresse aus der Adresszeile kopieren (beginnt mit http://localhost/nighttv-callback?code=…) und hier einfügen:",
+                        fontSize = 11.sp, color = Color(0xFF94A3B8)
+                    )
+                    OutlinedTextField(
+                        value = pasted,
+                        onValueChange = { pasted = it.trim() },
+                        label = { Text("Adresse aus dem Browser") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            kickAuthMessage = "Melde an …"
+                            com.quoterbackflip.nighttv.live.KickTitleUpdater.finishLogin(context, pasted) { error ->
+                                kickAuth = kickAuthStore.load()
+                                kickAuthMessage = error ?: "Angemeldet – der Titel wird ab dem nächsten Themenblock gesetzt."
+                                if (error == null) { browserUrl = ""; pasted = "" }
+                            }
+                        },
+                        enabled = pasted.contains("code=")
+                    ) { Text("Anmeldung abschließen") }
+                }
                 if (kickAuthMessage.isNotBlank()) Text(kickAuthMessage, fontSize = 12.sp, color = Color(0xFFCBD5E1))
                 Text(
                     "Einmalig: Auf kick.com → Einstellungen → Developer eine App anlegen. Als Redirect-URL genau " +

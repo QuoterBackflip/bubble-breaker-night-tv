@@ -39,6 +39,13 @@ fun KickLoginDialog(loginUrl: String, onRedirect: (String) -> Unit, onDismiss: (
                         WebView(ctx).apply {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            settings.databaseEnabled = true
+                            settings.loadWithOverviewMode = true
+                            settings.useWideViewPort = true
+                            // Kick/Cloudflare blockt oft eingebettete Browser („; wv“ in der Kennung) – darum normale Chrome-Kennung.
+                            settings.userAgentString = settings.userAgentString.replace("; wv", "").replace(Regex("Version/\\S+ "), "")
+                            android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+                            android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             webViewClient = object : WebViewClient() {
                                 private fun intercept(url: String): Boolean {
                                     if (!url.startsWith(KickTitleUpdater.REDIRECT_URI)) return false
