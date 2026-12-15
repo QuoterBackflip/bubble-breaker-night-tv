@@ -240,7 +240,7 @@ fun LiveMobileTab(
                     })
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("!skip und !wunsch nur für Mods", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text("!wunsch nur für Mods", fontSize = 13.sp, modifier = Modifier.weight(1f))
                     Switch(checked = chatSettings.modCommandsOnly, enabled = !active, onCheckedChange = { checked ->
                         chatSettings = chatSettings.copy(modCommandsOnly = checked); chatStore.save(chatSettings)
                     })
@@ -272,8 +272,8 @@ fun LiveMobileTab(
                         "Zuschauer tippen 1, 2 oder 3, das Gewinnerthema läuft als nächster Block. In der letzten Minute erscheint „Gleich im Programm“. " +
                         "Chat-Befehle: !wunsch Thema (neues Thema wünschen – die App sucht Videos, du prüfst sie, danach laufen sie als Nächstes), " +
                         "Umfrage: 3 Minuten nach Clipbeginn fragt das Bild 5 Minuten lang „Wie findest du das Video?“ – !top, !neutral oder !flop (auch mit Punkt). Beliebte Videos laufen öfter. !skip: Clip überspringen. " +
-                        "Mit „nur für Mods“: !skip und !wunsch wirken nur bei Moderatoren und dir selbst, ein Mod-!skip springt sofort weiter, im Bild steht nichts davon. " +
-                        "Ohne: alle dürfen, !skip braucht zwei Zuschauer – Twitch und Kick zählen zusammen. " +
+                        "!skip: zwei verschiedene Zuschauer (Twitch und Kick zählen zusammen) oder ein Mod sofort – im Bild wird es nicht beworben. " +
+                        "„!wunsch nur für Mods“: Wünsche nehmen dann nur Moderatoren und du selbst an. " +
                         "Der Begrüßungs-Bot zeigt höchstens alle 5 Minuten „Willkommen, Name!“ im Bild – für die Person, die zuletzt zum ersten Mal geschrieben hat. " +
                         "Deine eigenen Nachrichten zählen für die Begrüßung nicht – zum Testen ein zweites Konto nehmen oder „Begrüßung testen“. " +
                         "Der Chat wird nur gelesen, die App schreibt nichts hinein. Falls Kick den Kanalnamen blockiert, trag die Chatroom-ID (nur Ziffern) ein.",

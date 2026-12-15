@@ -436,7 +436,7 @@ object LiveStreamEngine {
     private fun renderClipOverlay() {
         if (!_status.value.isActive || !inClip) return
         val p = poll?.takeIf { it.options.isNotEmpty() }
-        val view = p?.let { LiveOverlayRenderer.PollView(it.options.map { o -> o.title }, it.counts, it.skipCount, if (chatSettingsNow.modCommandsOnly) 0 else it.neededSkips, pollNote, heading = "Nächstes Thema?") }
+        val view = p?.let { LiveOverlayRenderer.PollView(it.options.map { o -> o.title }, it.counts, it.skipCount, 0 /* !skip wird nicht im Bild beworben */, pollNote, heading = "Nächstes Thema?") }
         showOverlay(LiveOverlayRenderer.clipOverlay(if (titleVisible) clipTitle else null, clipLowerThird, view, greetingName, bannerText()))
         val all = poll
         _status.value = _status.value.copy(
@@ -466,13 +466,11 @@ object LiveStreamEngine {
             }
             if (vote != null) { round.votes[key] = vote; scheduleOverlayRefresh(); return }
         }
-        // Mod-Befehl !skip: ein Moderator reicht, sofort weiter.
-        if (modOnly && lower in setOf("!skip", "!weiter", "!next", "!nächstes")) {
-            if (isMod) {
-                appendLog("$user (Mod) überspringt den Clip")
-                failuresInRow = 0
-                playNext()
-            }
+        // !skip: Ein Mod springt sofort weiter; sonst braucht es zwei verschiedene Zuschauer (unten über die Runde).
+        if (isMod && lower in setOf("!skip", "!weiter", "!next", "!nächstes")) {
+            appendLog("$user (Mod) überspringt den Clip")
+            failuresInRow = 0
+            playNext()
             return
         }
         // Themenwunsch (bei „nur Mods“ von allen anderen ignoriert)

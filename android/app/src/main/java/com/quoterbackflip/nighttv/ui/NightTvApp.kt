@@ -876,7 +876,7 @@ private fun DiscoveryMobileTab(
                         Column(Modifier.weight(1f)) {
                             Text("Vorrat automatisch auffüllen", fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Sucht alle ${AUTO_REFILL_INTERVAL_MS / 60_000} Min. ein Zufallsthema über die gewählten Quellen und legt neue Treffer als Prüfkandidaten ab (bis $AUTO_REFILL_TARGET). Freigeben musst du weiter selbst.",
+                                "Sucht alle ${AUTO_REFILL_INTERVAL_MS / 60_000} Min. ein Zufallsthema über die gewählten Quellen und legt neue Treffer als Prüfkandidaten ab (bis $AUTO_REFILL_TARGET). Ist im Live-Tab die Auto-Freigabe (nur Kick) an, gehen sichere Treffer von selbst in die Sendeliste – sonst gibst du frei.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }

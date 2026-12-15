@@ -27,7 +27,7 @@ data class ChatSettings(
     val nightEndHour: Int = 8,
     /** Auto-Freigabe sicherer Quellen ohne Prüfung – nur für Kick. */
     val autoApproveKick: Boolean = false,
-    /** !skip und !wunsch nur für Moderatoren und Kanalinhaber (nicht öffentlich beworben). */
+    /** !wunsch nur für Moderatoren und Kanalinhaber. (!skip dürfen alle: 2 Zuschauer oder 1 Mod.) */
     val modCommandsOnly: Boolean = true
 ) {
     fun isNight(hour: Int): Boolean = nightMode && if (nightStartHour <= nightEndHour) hour in nightStartHour until nightEndHour
