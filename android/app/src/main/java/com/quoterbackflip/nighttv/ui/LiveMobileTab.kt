@@ -175,6 +175,9 @@ fun LiveMobileTab(
                 ) { Text("Live beenden") }
             }
         }
+        if (active) {
+            TextButton(onClick = { LiveStreamEngine.testGreeting() }) { Text("Begrüßung testen") }
+        }
         if (formMessage.isNotBlank()) Text(formMessage, fontSize = 12.sp, color = Color(0xFFFBBF24))
 
         // --- Ziele ------------------------------------------------------------
@@ -268,10 +271,11 @@ fun LiveMobileTab(
                     "Gesendet wird in Themenblöcken zu je 3 Videos. In den letzten 10 Minuten des letzten Videos eines Blocks stehen oben rechts drei Themen zur Wahl – " +
                         "Zuschauer tippen 1, 2 oder 3, das Gewinnerthema läuft als nächster Block. In der letzten Minute erscheint „Gleich im Programm“. " +
                         "Chat-Befehle: !wunsch Thema (neues Thema wünschen – die App sucht Videos, du prüfst sie, danach laufen sie als Nächstes), " +
-                        "!top / !flop (in den ersten 90 s bewertet den vorigen Clip – beliebte laufen öfter), !skip (Clip überspringen). " +
+                        "Umfrage: 3 Minuten nach Clipbeginn fragt das Bild 5 Minuten lang „Wie findest du das Video?“ – !top, !neutral oder !flop (auch mit Punkt). Beliebte Videos laufen öfter. !skip: Clip überspringen. " +
                         "Mit „nur für Mods“: !skip und !wunsch wirken nur bei Moderatoren und dir selbst, ein Mod-!skip springt sofort weiter, im Bild steht nichts davon. " +
                         "Ohne: alle dürfen, !skip braucht zwei Zuschauer – Twitch und Kick zählen zusammen. " +
                         "Der Begrüßungs-Bot zeigt höchstens alle 5 Minuten „Willkommen, Name!“ im Bild – für die Person, die zuletzt zum ersten Mal geschrieben hat. " +
+                        "Deine eigenen Nachrichten zählen für die Begrüßung nicht – zum Testen ein zweites Konto nehmen oder „Begrüßung testen“. " +
                         "Der Chat wird nur gelesen, die App schreibt nichts hinein. Falls Kick den Kanalnamen blockiert, trag die Chatroom-ID (nur Ziffern) ein.",
                     fontSize = 11.sp,
                     color = Color(0xFF94A3B8)

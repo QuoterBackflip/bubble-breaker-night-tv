@@ -120,11 +120,14 @@ object LiveStreamEngine {
     /** Themen für die Wahl am Blockende – sichtbar erst in den letzten 10 Minuten des Clips. */
     private var pendingTopicOptions: List<String> = emptyList()
 
-    /** Bewertung des gerade beendeten Clips während der ersten 90 s des nächsten. */
+    /** Gezielte 5-Minuten-Umfrage zum laufenden Video: !top / !neutral / !flop. */
     private class RatingRound(val itemId: String, val topic: String, val title: String, val endsAt: Long) {
         val votes = mutableMapOf<String, Int>()
         val sum: Int get() = votes.values.sum()
+        fun count(v: Int) = votes.values.count { it == v }
     }
+    /** Für diesen Clip schon eine Umfrage gestartet? */
+    private var ratingStartedFor: String? = null
 
     fun start(
         context: Context,
@@ -282,12 +285,8 @@ object LiveStreamEngine {
         main.removeCallbacksAndMessages(OVERLAY_TOKEN)
         refreshPending = false
         val store = viewerStore ?: ViewerStore(context).also { viewerStore = it }
-        // Der gerade beendete Clip wird jetzt vom Chat bewertet.
+        // Läuft noch eine Umfrage zum alten Clip, wird sie jetzt ausgewertet.
         finishRating()
-        val previous = currentId
-        if (inClip && previous != null && clipTitle != null) {
-            rating = RatingRound(previous, lastTopic, clipTitle.orEmpty(), System.currentTimeMillis() + RATING_MS)
-        }
         inClip = false
         upNextText = null
         pendingTopicOptions = emptyList()
@@ -427,7 +426,10 @@ object LiveStreamEngine {
     private fun bannerText(): String? {
         upNextText?.let { return it }
         if (wishNote != null && System.currentTimeMillis() < wishNoteUntil) return wishNote
-        rating?.let { return "Wie war „${it.title.take(40)}“? Schreib !top oder !flop" }
+        rating?.let {
+            val left = ((it.endsAt - System.currentTimeMillis()) / 60_000 + 1).coerceAtLeast(1)
+            return "Wie findest du das Video? !top ${it.count(1)} · !neutral ${it.count(0)} · !flop ${it.count(-1)} · noch $left Min."
+        }
         return null
     }
 
@@ -454,10 +456,15 @@ object LiveStreamEngine {
         val key = "$platform:${user.lowercase()}"
         val lower = text.trim().lowercase()
 
-        // Bewertung des letzten Clips
+        // Umfrage „Wie findest du das Video?“ (auch mit Punkt statt Ausrufezeichen)
         rating?.let { round ->
-            val vote = when (lower) { "!top", "👍", "+1" -> 1; "!flop", "👎", "-1" -> -1; else -> 0 }
-            if (vote != 0) { round.votes[key] = vote; scheduleOverlayRefresh(); return }
+            val vote = when (lower.replaceFirst(Regex("^[.!]"), "!")) {
+                "!top", "👍", "+1" -> 1
+                "!neutral", "!ok", "👌" -> 0
+                "!flop", "👎", "-1" -> -1
+                else -> null
+            }
+            if (vote != null) { round.votes[key] = vote; scheduleOverlayRefresh(); return }
         }
         // Mod-Befehl !skip: ein Moderator reicht, sofort weiter.
         if (modOnly && lower in setOf("!skip", "!weiter", "!next", "!nächstes")) {
@@ -504,6 +511,16 @@ object LiveStreamEngine {
         }
     }
 
+    /** Zum Ausprobieren: Begrüßung sofort mit Beispielnamen einblenden. */
+    fun testGreeting(name: String = "Testzuschauer") {
+        if (!_status.value.isActive || !inClip) return
+        greetingName = name
+        appendLog("Test-Begrüßung: $name")
+        renderClipOverlay()
+        val token = generation
+        main.postDelayed({ if (token == generation) { greetingName = null; renderClipOverlay() } }, GREETING_SHOW_MS)
+    }
+
     private fun setWishNote(text: String) {
         wishNote = text
         wishNoteUntil = System.currentTimeMillis() + 10_000
@@ -514,7 +531,7 @@ object LiveStreamEngine {
         rating = null
         if (round.votes.isEmpty()) return
         viewerStore?.addScore(round.itemId, round.topic, round.sum.coerceIn(-3, 3))
-        appendLog("Bewertung „${round.title}“: ${if (round.sum >= 0) "+" else ""}${round.sum} (${round.votes.size} Stimmen)")
+        appendLog("Umfrage „${round.title.take(40)}“: top ${round.count(1)} · neutral ${round.count(0)} · flop ${round.count(-1)}")
     }
 
     /**
@@ -527,6 +544,24 @@ object LiveStreamEngine {
             val now = System.currentTimeMillis()
             var dirty = false
             rating?.let { if (now >= it.endsAt) { finishRating(); dirty = true } }
+            // Umfrage starten: 3 Minuten nach Clipbeginn (bei kurzen Clips früher), nicht während der Themenwahl.
+            val exoNow = player
+            if (inClip && rating == null && exoNow != null && ratingStartedFor != currentId && exoNow.duration > 0) {
+                val startAt = minOf(RATING_START_MS, exoNow.duration / 4)
+                val remainingNow = exoNow.duration - exoNow.currentPosition
+                val topicVoteSoon = isLastOfBlock && remainingNow <= TOPIC_VOTE_MS + RATING_MS
+                if (exoNow.currentPosition >= startAt && remainingNow > 60_000 && !topicVoteSoon) {
+                    val id = currentId
+                    if (id != null) {
+                        ratingStartedFor = id
+                        rating = RatingRound(id, lastTopic, clipTitle.orEmpty(), now + minOf(RATING_MS, remainingNow - 30_000))
+                        appendLog("Umfrage gestartet: Wie findest du „${clipTitle.orEmpty().take(40)}“?")
+                        dirty = true
+                    }
+                }
+            }
+            // Banner mit Restzeit jede Minute auffrischen
+            if (rating != null && (now / 5_000) % 12 == 0L) dirty = true
             if (wishNote != null && now >= wishNoteUntil) { wishNote = null; dirty = true }
 
             val exo = player
@@ -736,7 +771,8 @@ object LiveStreamEngine {
 
     private val OVERLAY_TOKEN = Any()
     private const val GREETING_SHOW_MS = 10_000L
-    private const val RATING_MS = 90_000L
+    private const val RATING_MS = 5 * 60_000L
+    private const val RATING_START_MS = 3 * 60_000L
     private const val UP_NEXT_MS = 60_000L
     private const val TOPIC_VOTE_MS = 10 * 60_000L
     private const val WISH_COOLDOWN_MS = 10 * 60_000L
