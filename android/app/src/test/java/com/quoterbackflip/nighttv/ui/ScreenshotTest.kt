@@ -63,7 +63,7 @@ class ScreenshotTest {
         compose.setContent { NightTvApp() }
         shot("1_suche")
         tab("Prüfen"); shot("2_pruefen")
-        tab("Sendung"); shot("3_sendung")
+        tab("Sendeliste"); compose.waitForIdle(); shot("3_sendeliste")
         tab("Manager"); shot("4_manager")
         tab("Live"); shot("5_live")
         compose.onNodeWithContentDescription("Einstellungen").performClick()

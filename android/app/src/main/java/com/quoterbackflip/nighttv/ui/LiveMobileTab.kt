@@ -75,7 +75,10 @@ fun LiveMobileTab(
     approvedCount: Int,
     shuffleEnabled: Boolean,
     showLowerThird: Boolean,
-    bumperEnabled: Boolean
+    bumperEnabled: Boolean,
+    onShuffleChange: (Boolean) -> Unit = {},
+    onLowerThirdChange: (Boolean) -> Unit = {},
+    onBumperChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val store = remember(context) { LiveSettingsStore(context) }
@@ -213,6 +216,29 @@ fun LiveMobileTab(
                     TextButton(onClick = { LiveStreamEngine.testGreeting() }) { Text("Begrüßung testen") }
                 }
                 if (formMessage.isNotBlank()) Text(formMessage, fontSize = 12.sp, color = NtWarn)
+
+                // Sendeeinstellungen (früher im Sendung-Tab): gelten für die nächste Live-Sendung
+                NtCollapsible(
+                    key = "live_send",
+                    title = "Sendeeinstellungen",
+                    icon = Icons.Default.Tune,
+                    summary = listOf(if (shuffleEnabled) "Zufall" else "Reihenfolge", if (showLowerThird) "Bauchbinde" else null, if (bumperEnabled) "Themen-Bumper" else null).filterNotNull().joinToString(" · "),
+                    initiallyOpen = false
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Zufällige Reihenfolge", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = shuffleEnabled, enabled = !active, onCheckedChange = onShuffleChange)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Titel-/Lizenz-Bauchbinde im Bild", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = showLowerThird, enabled = !active, onCheckedChange = onLowerThirdChange)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Themen-Bumper zwischen Blöcken (6 s)", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = bumperEnabled, enabled = !active, onCheckedChange = onBumperChange)
+                    }
+                    NtHelp("Änderungen gelten ab dem nächsten „Live gehen“. Die Themenwahl im Chat bestimmt die Blöcke; „Zufall“ mischt die Videos innerhalb eines Themas.")
+                }
 
                 NtSectionTitle("Plattformen")
                 // --- Ziele ------------------------------------------------------------

@@ -44,6 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PlayArrow
@@ -584,7 +585,7 @@ fun NightTvApp() {
         LaunchedEffect(statusMessage) {
             if (statusMessage.isNotBlank()) { delay(8_000); statusMessage = "" }
         }
-        val tabTitles = listOf("Entdecken", "Prüfen", "Sendung", "Manager", "Live", "Einstellungen")
+        val tabTitles = listOf("Entdecken", "Prüfen", "Sendeliste", "Manager", "Live", "Einstellungen")
         Scaffold(
             containerColor = NtInk,
             topBar = {
@@ -655,8 +656,8 @@ fun NightTvApp() {
                     )
                     NavigationBarItem(
                         selected = selectedTab == 2, onClick = { selectedTab = 2 }, colors = itemColors,
-                        icon = { navIcon(Icons.Default.PlayArrow, 0) },
-                        label = { Text("Sendung ${sendPlaylist.size}", maxLines = 1, fontSize = 11.sp) }
+                        icon = { navIcon(Icons.Default.VideoLibrary, 0) },
+                        label = { Text("Sendeliste", maxLines = 1, fontSize = 11.sp) }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 3, onClick = { selectedTab = 3 }, colors = itemColors,
@@ -811,42 +812,15 @@ fun NightTvApp() {
                         }
                     )
 
-                    2 -> BroadcastMobileTab(
+                    2 -> SendListManagerTab(
                         playlist = sendPlaylist,
-                        currentIndex = broadcastIndex,
-                        initialPositionMs = initialResumePositionMs,
-                        initialAutoPlay = resumeAutoPlay,
-                        shuffleEnabled = shuffleEnabled,
-                        showLowerThirdOverlay = showLowerThirdOverlay,
-                        bumperEnabled = bumperEnabled,
-                        activeBumperTopics = activeBumperTopics,
-                        networkMonitor = networkMonitor,
-                        diagnosticsLogger = diagnosticsLogger,
-                        onPositionSample = { item, posMs, playing -> saveCheckpointSample(item, posMs, playing) },
-                        onToggleShuffle = {
-                            shuffleEnabled = !shuffleEnabled
-                            shufflePrefs.edit().putBoolean("shuffle", shuffleEnabled).apply()
-                        },
-                        onToggleLowerThird = { showLowerThirdOverlay = !showLowerThirdOverlay },
-                        onToggleBumper = { bumperEnabled = !bumperEnabled },
-                        onEnterCleanFeed = { cleanFeedFullscreen = true },
-                        onSelectIndex = { targetIdx ->
-                            resumeAutoPlay = true
-                            triggerTransitionToIndex(broadcastIndex, targetIdx)
-                        },
-                        onPlaybackFailed = { failedItem, reason ->
-                            diagnosticsLogger.log("BROADCAST_FAIL", failedItem.title, reason)
-                            statusMessage = "Clip „${failedItem.title}“ fehlgeschlagen: $reason"
-                        },
-                        onRemoveFromSendList = { item ->
+                        onRemove = { item ->
                             persistCatalog(
                                 catalog.map {
                                     if (it.id == item.id) it.copy(workflowArea = WorkflowArea.LIBRARY) else it
                                 }
                             )
-                            dataStore.clearPlaybackCheckpoint()
-                            NightPlaybackService.stop(context)
-                            broadcastIndex = 0
+                            statusMessage = "Aus der Sendeliste genommen: ${item.title}"
                         }
                     )
 
@@ -854,7 +828,10 @@ fun NightTvApp() {
                         approvedCount = sendPlaylist.size,
                         shuffleEnabled = shuffleEnabled,
                         showLowerThird = showLowerThirdOverlay,
-                        bumperEnabled = bumperEnabled
+                        bumperEnabled = bumperEnabled,
+                        onShuffleChange = { shuffleEnabled = it; shufflePrefs.edit().putBoolean("shuffle", it).apply() },
+                        onLowerThirdChange = { showLowerThirdOverlay = it },
+                        onBumperChange = { bumperEnabled = it }
                     )
 
                     3 -> LiveMobileTab(
