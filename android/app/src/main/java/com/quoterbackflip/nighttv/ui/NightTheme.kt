@@ -100,8 +100,9 @@ private val NtColorScheme = darkColorScheme(
     onPrimaryContainer = NtAccent,
     secondary = NtWarn,
     onSecondary = NtInk,
-    secondaryContainer = Color(0xFF232A3D),
-    onSecondaryContainer = NtText,
+    // Ausgewählte Chips: Lime-Schimmer mit Lime-Schrift
+    secondaryContainer = NtAccentSoft,
+    onSecondaryContainer = NtAccent,
     tertiary = NtInfo,
     onTertiary = NtInk,
     background = NtInk,
