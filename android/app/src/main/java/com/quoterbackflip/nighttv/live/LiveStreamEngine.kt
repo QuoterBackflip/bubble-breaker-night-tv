@@ -77,6 +77,40 @@ object LiveStreamEngine {
     private var secrets: List<String> = emptyList()
     private val connected = mutableSetOf<Int>()
     private val failed = mutableSetOf<Int>()
+    /** Während der Sendung von Hand pausierte Ziele (z. B. Kick aus, weil du auf der PlayStation streamst). */
+    private val paused = mutableSetOf<Int>()
+
+    fun isPaused(id: LiveDestinationId): Boolean = destinations.indexOfFirst { it.id == id }.let { it >= 0 && it in paused }
+
+    /**
+     * Ein Ziel während der Sendung aus- oder wieder einschalten, ohne die ganze Sendung zu beenden.
+     * Geht nur für Ziele, die beim Start dabei waren.
+     */
+    fun setDestinationPaused(id: LiveDestinationId, pause: Boolean) {
+        main.post {
+            val multi = stream ?: return@post
+            if (!_status.value.isActive) return@post
+            val index = destinations.indexOfFirst { it.id == id }
+            if (index < 0) return@post
+            val label = destinations[index].id.label
+            if (pause) {
+                if (!paused.add(index)) return@post
+                reconnectPending -= index
+                connected -= index
+                runCatching { multi.stopStream(MultiType.RTMP, index) }
+                updateDestination(index, "pausiert")
+                appendLog("$label: von Hand pausiert – die anderen Ziele senden weiter")
+            } else {
+                if (!paused.remove(index)) return@post
+                failed -= index
+                reconnectAttempts.remove(index)
+                updateDestination(index, "verbindet …")
+                appendLog("$label: wieder eingeschaltet")
+                runCatching { multi.startStream(MultiType.RTMP, index, destinations[index].endpoint) }
+                    .onFailure { scheduleReconnect(index, it.message ?: "Start fehlgeschlagen") }
+            }
+        }
+    }
     private var order: List<String> = emptyList()
     private var currentId: String? = null
     private var lastTopic = ""
@@ -160,7 +194,7 @@ object LiveStreamEngine {
         )
 
         logFile = java.io.File(context.applicationContext.filesDir, "live-log.txt")
-        reconnectAttempts.clear(); reconnectPending.clear()
+        reconnectAttempts.clear(); reconnectPending.clear(); paused.clear()
         persistLog(_status.value.log.lastOrNull().orEmpty())
         try {
             val audioSource = PlayerAudioSource()
@@ -627,6 +661,7 @@ object LiveStreamEngine {
         }
         override fun onConnectionFailed(reason: String) = onMain { handleFailure(index, reason) }
         override fun onDisconnect() = onMain {
+            if (index in paused) return@onMain
             if (index in connected) {
                 connected -= index
                 updateDestination(index, "getrennt")
@@ -641,6 +676,7 @@ object LiveStreamEngine {
 
     private fun handleFailure(index: Int, reason: String) {
         val multi = stream ?: return
+        if (index in paused) return
         val label = destinations[index].id.label
         val safeReason = LivePolicy.redact(reason, secrets)
         connected -= index
@@ -668,7 +704,7 @@ object LiveStreamEngine {
      */
     private fun scheduleReconnect(index: Int, reason: String) {
         val multi = stream ?: return
-        if (index in reconnectPending || index in failed) return
+        if (index in reconnectPending || index in failed || index in paused) return
         reconnectPending += index
         val attempt = (reconnectAttempts[index] ?: 0) + 1
         reconnectAttempts[index] = attempt
@@ -680,6 +716,7 @@ object LiveStreamEngine {
         main.postDelayed({
             if (token != generation || !_status.value.isActive || stream !== multi) return@postDelayed
             reconnectPending -= index
+            if (index in paused) return@postDelayed
             if (index in connected) return@postDelayed
             runCatching { multi.stopStream(MultiType.RTMP, index) }
             runCatching {

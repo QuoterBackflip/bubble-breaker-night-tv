@@ -3,6 +3,7 @@ package com.quoterbackflip.nighttv.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
@@ -63,7 +64,11 @@ class ScreenshotTest {
         shot("1_suche")
         tab("Prüfen"); shot("2_pruefen")
         tab("Sendung"); shot("3_sendung")
-        tab("Quellen"); shot("4_quellen")
+        tab("Manager"); shot("4_manager")
         tab("Live"); shot("5_live")
+        compose.onNodeWithContentDescription("Einstellungen").performClick()
+        compose.waitForIdle(); shot("6_einstellungen")
+        compose.onAllNodesWithText("Chat & Zuschauer")[0].performClick()
+        compose.waitForIdle(); shot("7_einstellungen_chat")
     }
 }

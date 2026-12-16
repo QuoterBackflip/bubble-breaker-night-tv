@@ -240,3 +240,43 @@ fun NtPill(text: String, color: Color, dot: Boolean = true, modifier: Modifier =
 /** Verlauf für Kopfbereiche. */
 val NtHeroBrush: Brush = Brush.linearGradient(listOf(Color(0xFF1A2140), Color(0xFF111522), Color(0xFF0E1A16)))
 val NtLiveBrush: Brush = Brush.linearGradient(listOf(Color(0xFF3A0F1A), Color(0xFF1C0D16), Color(0xFF111522)))
+
+/**
+ * Hilfe hinter einem kleinen runden „i“: eingeklappt nur eine Zeile, beim Antippen klappt der Text auf.
+ * Gleiche Parameter wie Text(text, fontSize, color), damit Hilfetexte 1:1 umgestellt werden können.
+ */
+@Composable
+fun NtHelp(
+    text: String,
+    modifier: Modifier = Modifier,
+    fontSize: androidx.compose.ui.unit.TextUnit = 12.sp,
+    color: Color = NtMuted,
+    label: String = "Info"
+) {
+    var open by androidx.compose.runtime.remember { mutableStateOf(false) }
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.clip(CircleShape).clickable { open = !open }.padding(vertical = 4.dp, horizontal = 2.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(20.dp).clip(CircleShape).background(if (open) NtAccent else NtSurfaceHi)
+                    .then(Modifier.padding(0.dp))
+            ) {
+                Text("i", fontFamily = NtDisplay, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = if (open) NtInk else NtAccent)
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(if (open) "Ausblenden" else label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = NtMuted)
+        }
+        AnimatedVisibility(visible = open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Text(
+                text,
+                fontSize = fontSize,
+                color = color,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(NtInk.copy(alpha = 0.5f)).padding(10.dp)
+            )
+        }
+    }
+}

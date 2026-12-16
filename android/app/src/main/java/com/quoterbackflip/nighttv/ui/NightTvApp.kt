@@ -44,6 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -139,6 +140,8 @@ fun NightTvApp() {
     val scope = rememberCoroutineScope()
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var tabBeforeSettings by remember { mutableIntStateOf(0) }
+    var settingsPage by remember { mutableIntStateOf(0) }
     var catalog by remember { mutableStateOf(dataStore.loadCatalog()) }
     var rejectedKeys by remember { mutableStateOf(dataStore.loadRejectedKeys()) }
     var isOnline by remember { mutableStateOf(networkMonitor.isOnline()) }
@@ -581,7 +584,7 @@ fun NightTvApp() {
         LaunchedEffect(statusMessage) {
             if (statusMessage.isNotBlank()) { delay(8_000); statusMessage = "" }
         }
-        val tabTitles = listOf("Entdecken", "Prüfen", "Sendung", "Quellen", "Live")
+        val tabTitles = listOf("Entdecken", "Prüfen", "Sendung", "Manager", "Live", "Einstellungen")
         Scaffold(
             containerColor = NtInk,
             topBar = {
@@ -607,6 +610,18 @@ fun NightTvApp() {
                         liveStatus.isActive -> NtPill("LIVE", NtLive)
                         isOnline -> NtPill("ONLINE", NtSuccess)
                         else -> NtPill("OFFLINE", NtDangerText)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    // Einstellungen (Stream, Chat, Titel, Nachtmodus, Quellen) – kein eigener Tab mehr
+                    IconButton(onClick = {
+                        if (selectedTab == 5) selectedTab = tabBeforeSettings
+                        else { tabBeforeSettings = selectedTab; selectedTab = 5 }
+                    }) {
+                        Icon(
+                            if (selectedTab == 5) Icons.Default.Close else Icons.Default.Settings,
+                            contentDescription = if (selectedTab == 5) "Einstellungen schließen" else "Einstellungen",
+                            tint = if (selectedTab == 5) NtAccent else NtText2
+                        )
                     }
                 }
             },
@@ -645,8 +660,8 @@ fun NightTvApp() {
                     )
                     NavigationBarItem(
                         selected = selectedTab == 3, onClick = { selectedTab = 3 }, colors = itemColors,
-                        icon = { navIcon(Icons.Default.Settings, 0) },
-                        label = { Text("Quellen", maxLines = 1, fontSize = 11.sp) }
+                        icon = { navIcon(Icons.Default.Dashboard, 0) },
+                        label = { Text("Manager", maxLines = 1, fontSize = 11.sp) }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 4, onClick = { selectedTab = 4 }, colors = itemColors,
@@ -842,7 +857,26 @@ fun NightTvApp() {
                         bumperEnabled = bumperEnabled
                     )
 
-                    else -> SourcesStatusMobileTab(
+                    3 -> LiveMobileTab(
+                        mode = LiveTabMode.MANAGER,
+                        approvedCount = sendPlaylist.size,
+                        shuffleEnabled = shuffleEnabled,
+                        showLowerThird = showLowerThirdOverlay,
+                        bumperEnabled = bumperEnabled
+                    )
+
+                    else -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = settingsPage == 0, onClick = { settingsPage = 0 }, label = { Text("Stream & Chat", maxLines = 1) })
+                            FilterChip(selected = settingsPage == 1, onClick = { settingsPage = 1 }, label = { Text("Quellen & Diagnose", maxLines = 1) })
+                        }
+                        if (settingsPage == 0) LiveMobileTab(
+                            mode = LiveTabMode.SETTINGS,
+                            approvedCount = sendPlaylist.size,
+                            shuffleEnabled = shuffleEnabled,
+                            showLowerThird = showLowerThirdOverlay,
+                            bumperEnabled = bumperEnabled
+                        ) else SourcesStatusMobileTab(
                         isOnline = isOnline,
                         onRecheckNetwork = {
                             isOnline = networkMonitor.isOnline()
@@ -865,6 +899,7 @@ fun NightTvApp() {
                             statusMessage = "Liste ausgeschlossener Treffer zurückgesetzt."
                         }
                     )
+                    }
                 }
             }
         }
