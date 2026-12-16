@@ -1,7 +1,9 @@
 name: Screenshots
 
 # Fotos der App-Oberfläche (Robolectric + Roborazzi), landen im Zweig "screenshots".
+# Läuft bei Pushes, deren Commit-Nachricht „[shots]“ enthält.
 on:
+  push:
   workflow_dispatch:
 
 permissions:
@@ -9,6 +11,7 @@ permissions:
 
 jobs:
   screenshots:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[shots]')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
