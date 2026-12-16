@@ -2,7 +2,7 @@ package com.quoterbackflip.nighttv.live
 
 /**
  * Themenblöcke für die Live-Sendung: Ein Block = ein Thema mit bis zu [BLOCK_SIZE] Videos.
- * Beliebte Videos (Chat-Bewertung !top/!flop) laufen öfter, unbeliebte seltener.
+ * Auswahl ist reiner Zufall; Chat-Bewertungen werden nur erfasst (Gewichtung ist möglich, wird aber nicht genutzt).
  * Reine Logik ohne Android – darum per Unit-Test prüfbar.
  */
 object ProgramPlanner {

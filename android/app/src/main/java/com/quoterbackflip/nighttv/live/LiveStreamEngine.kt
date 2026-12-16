@@ -293,7 +293,6 @@ object LiveStreamEngine {
 
         val approved = loadApproved(context)
         val clips = approved.map { ProgramPlanner.Clip(it.id, it.genre, it.wishBy) }
-        val scores = store.itemScores()
         val votedTopic = poll?.winner()?.title
         poll = null
         var item: MediaItem? = null
@@ -307,18 +306,18 @@ object LiveStreamEngine {
         }
         // 2) Laufenden Themenblock fortsetzen (bis zu 3 Videos).
         if (item == null && blockTopic.isNotBlank() && playedInBlock.size < ProgramPlanner.BLOCK_SIZE) {
-            item = ProgramPlanner.pickInTopic(clips, blockTopic, playedInBlock, recentIds.toList(), scores) { Random.nextInt(it) }
+            item = ProgramPlanner.pickInTopic(clips, blockTopic, playedInBlock, recentIds.toList(), emptyMap()) { Random.nextInt(it) }
                 ?.let { pick -> approved.firstOrNull { it.id == pick.id } }
         }
         // 3) Neuer Block: Chat-Wahl, sonst vorgeplantes oder zufälliges Thema.
         if (item == null) {
             val topic = votedTopic
                 ?: plannedTopic
-                ?: ProgramPlanner.topicOptions(clips, blockTopic, store.topicScores(), { Random.nextInt(it) }, max = 1).firstOrNull()
+                ?: ProgramPlanner.topicOptions(clips, blockTopic, emptyMap(), { Random.nextInt(it) }, max = 1).firstOrNull()
                 ?: clips.randomOrNull()?.topic
             if (topic != null) {
                 startBlock(ProgramPlanner.normalizeTopic(topic), if (votedTopic != null) "vom Chat gewählt" else "Zufall")
-                item = ProgramPlanner.pickInTopic(clips, blockTopic, playedInBlock, recentIds.toList(), scores) { Random.nextInt(it) }
+                item = ProgramPlanner.pickInTopic(clips, blockTopic, playedInBlock, recentIds.toList(), emptyMap()) { Random.nextInt(it) }
                     ?.let { pick -> approved.firstOrNull { it.id == pick.id } }
             }
         }
@@ -415,7 +414,7 @@ object LiveStreamEngine {
         isLastOfBlock = playedInBlock.size >= ProgramPlanner.BLOCK_SIZE ||
             ProgramPlanner.remainingInTopic(clips, blockTopic, playedInBlock) == 0
         val options = if (isLastOfBlock) {
-            ProgramPlanner.topicOptions(clips, blockTopic, viewerStore?.topicScores().orEmpty(), { Random.nextInt(it) })
+            ProgramPlanner.topicOptions(clips, blockTopic, emptyMap(), { Random.nextInt(it) })
         } else emptyList()
         plannedTopic = options.firstOrNull()
         pendingTopicOptions = if (pollEnabled && options.size >= 2) options else emptyList()

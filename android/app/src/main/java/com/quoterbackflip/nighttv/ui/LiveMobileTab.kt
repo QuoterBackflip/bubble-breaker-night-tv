@@ -271,7 +271,7 @@ fun LiveMobileTab(
                     "Gesendet wird in Themenblöcken zu je 3 Videos. In den letzten 10 Minuten des letzten Videos eines Blocks stehen oben rechts drei Themen zur Wahl – " +
                         "Zuschauer tippen 1, 2 oder 3, das Gewinnerthema läuft als nächster Block. In der letzten Minute erscheint „Gleich im Programm“. " +
                         "Chat-Befehle: !wunsch Thema (neues Thema wünschen – die App sucht Videos, du prüfst sie, danach laufen sie als Nächstes), " +
-                        "Umfrage: 3 Minuten nach Clipbeginn fragt das Bild 5 Minuten lang „Wie findest du das Video?“ – !top, !neutral oder !flop (auch mit Punkt). Beliebte Videos laufen öfter. !skip: Clip überspringen. " +
+                        "Umfrage: 3 Minuten nach Clipbeginn fragt das Bild 5 Minuten lang „Wie findest du das Video?“ – !top, !neutral oder !flop (auch mit Punkt). Die Bewertung wird nur erfasst (Sendeliste → „Schlechteste zuerst“), sie ändert nicht, wie oft ein Video läuft. !skip: Clip überspringen. " +
                         "!skip: zwei verschiedene Zuschauer (Twitch und Kick zählen zusammen) oder ein Mod sofort – im Bild wird es nicht beworben. " +
                         "„!wunsch nur für Mods“: Wünsche nehmen dann nur Moderatoren und du selbst an. " +
                         "Der Begrüßungs-Bot zeigt höchstens alle 5 Minuten „Willkommen, Name!“ im Bild – für die Person, die zuletzt zum ersten Mal geschrieben hat. " +
