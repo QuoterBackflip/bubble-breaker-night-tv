@@ -261,7 +261,7 @@ fun NtHelp(
         ) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.size(20.dp).clip(CircleShape).background(if (open) NtAccent else NtSurfaceHi)
+                modifier = Modifier.size(20.dp).clip(CircleShape).background(if (open) NtAccent else NtAccentSoft)
                     .then(Modifier.padding(0.dp))
             ) {
                 Text("i", fontFamily = NtDisplay, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = if (open) NtInk else NtAccent)
