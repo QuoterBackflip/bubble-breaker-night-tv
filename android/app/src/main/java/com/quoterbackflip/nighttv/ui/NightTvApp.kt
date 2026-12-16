@@ -1512,6 +1512,9 @@ private fun BroadcastMobileTab(
 ) {
     var autoPlayOnNext by remember(initialAutoPlay) { mutableStateOf(initialAutoPlay) }
     var listMode by remember { mutableStateOf(false) }
+    var topicFilter by remember { mutableStateOf<String?>(null) }
+    var listSearch by remember { mutableStateOf("") }
+    var listSort by remember { mutableStateOf("az") }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
         if (playlist.isEmpty()) {
@@ -1542,12 +1545,48 @@ private fun BroadcastMobileTab(
             FilterChip(selected = listMode, onClick = { listMode = true }, label = { Text("Sendeliste (${playlist.size})", maxLines = 1) })
         }
         if (listMode) {
-            Text("Vorschau-Player pausiert in dieser Ansicht. Eine laufende Live-Sendung läuft weiter.", fontSize = 11.sp, color = Color(0xFF94A3B8))
+            // Sendeliste verwalten: nach Thema filtern, suchen, sortieren (z. B. schlechteste Chat-Bewertung zuerst).
+            val listContext = LocalContext.current
+            val scores = remember(playlist) { com.quoterbackflip.nighttv.live.ViewerStore(listContext).itemScores() }
+            val topicCounts = remember(playlist) {
+                playlist.groupingBy { com.quoterbackflip.nighttv.live.ProgramPlanner.normalizeTopic(it.genre) }.eachCount().toList().sortedByDescending { it.second }
+            }
+            val shown = playlist
+                .filter { topicFilter == null || com.quoterbackflip.nighttv.live.ProgramPlanner.sameTopic(it.genre, topicFilter.orEmpty()) }
+                .filter { listSearch.isBlank() || it.title.contains(listSearch, ignoreCase = true) || it.source.contains(listSearch, ignoreCase = true) }
+                .let { list ->
+                    when (listSort) {
+                        "flop" -> list.sortedBy { scores[it.id] ?: 0 }
+                        "top" -> list.sortedByDescending { scores[it.id] ?: 0 }
+                        "kurz" -> list.sortedBy { it.durationSeconds }
+                        "auto" -> list.sortedByDescending { com.quoterbackflip.nighttv.data.ApprovalRules.isAutoApproved(it) }
+                        else -> list.sortedBy { it.title.lowercase() }
+                    }
+                }
+            OutlinedTextField(
+                value = listSearch,
+                onValueChange = { listSearch = it },
+                label = { Text("Suchen (Titel oder Quelle)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item { FilterChip(selected = topicFilter == null, onClick = { topicFilter = null }, label = { Text("Alle (${playlist.size})", maxLines = 1) }) }
+                items(topicCounts) { (topic, count) ->
+                    FilterChip(selected = topicFilter == topic, onClick = { topicFilter = if (topicFilter == topic) null else topic }, label = { Text("$topic ($count)", maxLines = 1) })
+                }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(listOf("az" to "A–Z", "flop" to "Schlechteste zuerst", "top" to "Beste zuerst", "kurz" to "Kürzeste zuerst", "auto" to "Auto-Freigaben zuerst")) { (key, label) ->
+                    FilterChip(selected = listSort == key, onClick = { listSort = key }, label = { Text(label, maxLines = 1) })
+                }
+            }
+            Text("${shown.size} von ${playlist.size} · Vorschau-Player pausiert, eine Live-Sendung läuft weiter.", fontSize = 11.sp, color = Color(0xFF94A3B8))
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth().weight(1f)
             ) {
-                items(playlist, key = { it.id }) { item ->
+                items(shown, key = { it.id }) { item ->
                     SendListRow(
                         item,
                         isPlaying = item.id == activeItem.id,
@@ -1718,6 +1757,9 @@ private fun SendListRow(item: MediaItem, isPlaying: Boolean, onSelect: () -> Uni
                         if (score != 0) " · Chat ${if (score > 0) "+" else ""}$score" else "",
                     fontSize = 11.sp, color = Color(0xFF94A3B8)
                 )
+                if (com.quoterbackflip.nighttv.data.ApprovalRules.isAutoApproved(item)) {
+                    Text("Automatisch freigegeben (nur Kick, nicht angesehen)", fontSize = 11.sp, color = Color(0xFFFBBF24))
+                }
                 if (score <= com.quoterbackflip.nighttv.live.ViewerStore.FLOP_HINT_SCORE) {
                     Text("Der Chat mag das nicht – rausnehmen?", fontSize = 11.sp, color = Color(0xFFFCA5A5))
                 }
