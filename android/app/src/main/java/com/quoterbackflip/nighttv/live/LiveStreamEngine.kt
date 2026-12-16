@@ -381,12 +381,16 @@ object LiveStreamEngine {
         if (clip.isNotBlank() && !auth.template.contains("{titel}")) return
         val title = KickTitleUpdater.render(auth.template, blockTopic, clip.ifBlank { clipTitle.orEmpty() })
         val token = generation
+        val twitchState = TwitchAuthStore(context).load()
+        if (destinations.any { it.id == LiveDestinationId.TWITCH } && twitchState.enabled && !twitchState.loggedIn && clip.isBlank()) {
+            appendLog("Twitch-Titel: Schalter ist an, aber nicht angemeldet")
+        }
         if (destinations.any { it.id == LiveDestinationId.KICK } && auth.enabled && auth.loggedIn) {
             KickTitleUpdater.request(context, title) { line -> if (token == generation) appendLog(line) }
         }
         val twitch = TwitchAuthStore(context).load()
         if (destinations.any { it.id == LiveDestinationId.TWITCH } && twitch.enabled && twitch.loggedIn) {
-            TwitchTitleUpdater.request(context, title) { line -> if (token == generation) appendLog(line) }
+            TwitchTitleUpdater.request(context, title, blockTopic) { line -> if (token == generation) appendLog(line) }
         }
     }
 

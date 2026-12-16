@@ -473,11 +473,20 @@ fun LiveMobileTab(
                     Text("Code: ${code.userCode}", fontWeight = FontWeight.Bold, fontSize = 22.sp, color = Color(0xFFC8FA72))
                     Text("Der Browser öffnet twitch.tv/activate – dort anmelden, Code bestätigen und „Autorisieren“ tippen. Danach zurück in die App, sie merkt es von selbst.", fontSize = 11.sp, color = Color(0xFF94A3B8))
                 }
+                if (twitchAuth.loggedIn) {
+                    TextButton(onClick = {
+                        twitchAuthMessage = "Sende Testtitel …"
+                        val kickTemplate = com.quoterbackflip.nighttv.live.KickAuthStore(context).load().template
+                        val title = com.quoterbackflip.nighttv.live.KickTitleUpdater.render(kickTemplate, "Weltraum", "Testvideo")
+                        com.quoterbackflip.nighttv.live.TwitchTitleUpdater.sendNow(context, title, "Weltraum") { line -> twitchAuthMessage = line }
+                    }) { Text("Titel jetzt testen (Thema Weltraum)") }
+                }
                 if (twitchAuthMessage.isNotBlank()) Text(twitchAuthMessage, fontSize = 12.sp, color = Color(0xFFCBD5E1))
                 Text(
                     "Einmalig: Auf dev.twitch.tv/console eine Anwendung registrieren – OAuth-Redirect-URL http://localhost, " +
                         "Kategorie z. B. „Broadcaster Suite“, Clienttyp „Öffentlich“ (Public). Die Client-ID hier einfügen und anmelden. " +
-                        "Es wird kein Client-Secret gebraucht. Die Titel-Vorlage steht oben im Kick-Bereich und gilt für beide.",
+                        "Es wird kein Client-Secret gebraucht. Die Titel-Vorlage steht oben im Kick-Bereich und gilt für beide. " +
+                        "Bei jedem Themenblock wechseln auch Kategorie (z. B. Weltraum → Science & Technology, Tiere → Animals, Musik → Music, sonst Just Chatting) und Tags.",
                     fontSize = 11.sp, color = Color(0xFF94A3B8)
                 )
             }

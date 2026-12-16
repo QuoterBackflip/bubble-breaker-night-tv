@@ -65,6 +65,34 @@ object TwitchTitleUpdater {
 
     data class DeviceCode(val userCode: String, val verificationUri: String)
 
+    /** Letztes Ergebnis (für die Anzeige im Live-Tab). */
+    @Volatile var lastResult: String = ""
+        private set
+
+    /** Twitch-Kategorie passend zum Night-TV-Thema. */
+    fun categoryFor(topic: String): String = when (ProgramPlanner.normalizeTopic(topic)) {
+        "Weltraum", "Wissenschaft", "Technik & Maschinen", "Computer & Internet", "Medizin & Körper", "Wetter & Erde" -> "Science & Technology"
+        "Tiere & Natur", "Meer & Ozean" -> "Animals, Aquariums, and Zoos"
+        "Verkehr & Reisen", "Städte & Leben" -> "Travel & Outdoors"
+        "Animation & Cartoon", "Kunst & Kultur" -> "Art"
+        "Musik & Tanz" -> "Music"
+        "Sport & Spiel" -> "Sports"
+        "Essen & Trinken" -> "Food & Drink"
+        else -> "Just Chatting"
+    }
+
+    /** Tags: nur Buchstaben/Ziffern, max. 25 Zeichen, max. 10 Stück. */
+    fun tagsFor(topic: String): List<String> {
+        val fromTopic = ProgramPlanner.normalizeTopic(topic).split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 2 }
+        return (listOf("NightTV", "Deutsch", "247", "CreativeCommons") + fromTopic)
+            .map { it.filter(Char::isLetterOrDigit).take(25) }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .take(10)
+    }
+
+    private val gameIds = mutableMapOf<String, String>()
+
     // ---- Anmeldung (Device-Code) -------------------------------------------------------
     /**
      * Startet die Anmeldung. onCode liefert den Code zum Eintippen/Bestätigen, done am Ende null (ok) oder einen Fehler.
@@ -116,41 +144,76 @@ object TwitchTitleUpdater {
     }
 
     // ---- Titel setzen --------------------------------------------------------------
-    fun request(context: Context, title: String, log: (String) -> Unit) {
+    private var pendingTopic: String = ""
+
+    fun request(context: Context, title: String, topic: String = "", log: (String) -> Unit) {
         val app = context.applicationContext
         pendingTitle = title
+        pendingTopic = topic
         if (scheduled) return
         val wait = (lastSentAt + MIN_INTERVAL_MS - System.currentTimeMillis()).coerceAtLeast(0)
         scheduled = true
         main.postDelayed({
             scheduled = false
             val next = pendingTitle ?: return@postDelayed
+            val topic = pendingTopic
             pendingTitle = null
             lastSentAt = System.currentTimeMillis()
-            Thread {
-                val error = runCatching { send(app, next) }.exceptionOrNull()
-                main.post { log(if (error == null) "Twitch-Titel gesetzt: $next" else "Twitch-Titel nicht gesetzt: ${error.message}") }
-            }.start()
+            sendNow(app, next, topic, log)
         }, wait)
     }
 
-    private fun send(context: Context, title: String, retried: Boolean = false) {
+    /** Sofort senden (auch für den Test-Knopf). log läuft auf dem Main-Thread. */
+    fun sendNow(context: Context, title: String, topic: String, log: (String) -> Unit) {
+        val app = context.applicationContext
+        Thread {
+            val result = runCatching { send(app, title, topic) }
+            val line = result.fold(
+                { extra -> "Twitch-Titel gesetzt: $title$extra" },
+                { "Twitch-Titel nicht gesetzt: ${it.message}" }
+            )
+            lastResult = line
+            main.post { log(line) }
+        }.start()
+    }
+
+    /** Setzt Titel, Kategorie und Tags. Kategorie/Tags sind Zusatz – scheitern sie, bleibt der Titel. */
+    private fun send(context: Context, title: String, topic: String, retried: Boolean = false): String {
         val store = TwitchAuthStore(context)
         val s = store.load()
+        check(s.clientId.isNotBlank()) { "keine Twitch Client-ID eingetragen" }
         check(s.loggedIn) { "nicht bei Twitch angemeldet" }
+        val body = JSONObject().put("title", title.take(140))
+        var extra = ""
+        if (topic.isNotBlank()) {
+            val category = categoryFor(topic)
+            runCatching { gameId(s, category) }.getOrNull()?.let { body.put("game_id", it); extra += " · Kategorie: $category" }
+            body.put("tags", org.json.JSONArray(tagsFor(topic)))
+            extra += " · Tags: ${tagsFor(topic).joinToString(", ")}"
+        }
         val request = Request.Builder()
             .url("https://api.twitch.tv/helix/channels?broadcaster_id=${s.broadcasterId}")
             .header("Client-Id", s.clientId)
             .header("Authorization", "Bearer ${s.accessToken}")
-            .patch(JSONObject().put("title", title.take(140)).toString().toRequestBody("application/json".toMediaTypeOrNull()))
+            .patch(body.toString().toRequestBody("application/json".toMediaTypeOrNull()))
             .build()
         client.newCall(request).execute().use { response ->
             if (response.code == 401 && !retried) {
                 refresh(store, s)
-                return send(context, title, retried = true)
+                return send(context, title, topic, retried = true)
             }
-            check(response.isSuccessful) { "HTTP ${response.code} ${response.body?.string().orEmpty().take(120)}" }
+            check(response.isSuccessful) { "HTTP ${response.code} ${response.body?.string().orEmpty().take(160)}" }
         }
+        return extra
+    }
+
+    /** Kategorie-Name → Twitch game_id (zwischengespeichert). */
+    private fun gameId(s: TwitchAuthSettings, name: String): String? {
+        gameIds[name]?.let { return it }
+        val url = "https://api.twitch.tv/helix/games?name=" + java.net.URLEncoder.encode(name, "UTF-8")
+        val id = getJson(url, s.clientId, s.accessToken).optJSONArray("data")?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
+        if (id != null) gameIds[name] = id
+        return id
     }
 
     /** Öffentliche Apps erneuern ohne Secret; Twitch gibt dabei ein neues Refresh-Token aus. */
