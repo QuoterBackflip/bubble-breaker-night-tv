@@ -63,7 +63,7 @@ fun QuickReviewScreen(
         if (item == null) {
             Text(
                 if (queue.isEmpty()) "Keine Kandidaten zu prüfen." else "Alle durch. Übersprungene kommen beim nächsten Start wieder.",
-                color = Color(0xFF94A3B8), fontSize = 13.sp
+                color = NtMuted, fontSize = 13.sp
             )
             Button(onClick = onClose) { Text("Zurück zur Liste") }
             return@Column
@@ -72,39 +72,39 @@ fun QuickReviewScreen(
         val previewUrl = RightsGate.resolvePlayableStreamUrl(item)
         VideoPlayerBox(streamUrl = previewUrl, streamTitle = item.title, autoPlay = false)
         if (previewUrl.isBlank()) {
-            Text("Dieses Video hat keine Datei, die am Handy läuft (z. B. altes .ogv-Format). Kann nicht gesendet werden – bitte ablehnen.", fontSize = 12.sp, color = Color(0xFFFCA5A5))
+            Text("Dieses Video hat keine Datei, die am Handy läuft (z. B. altes .ogv-Format). Kann nicht gesendet werden – bitte ablehnen.", fontSize = 12.sp, color = NtDangerText)
         }
 
         Column(
             modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (item.wishBy.isNotBlank()) Text("★ Zuschauerwunsch von ${item.wishBy}", color = Color(0xFFC8FA72), fontSize = 13.sp)
+            if (item.wishBy.isNotBlank()) Text("★ Zuschauerwunsch von ${item.wishBy}", color = NtAccent, fontSize = 13.sp)
             Text(item.title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Text(
                 "${item.source} · ${item.durationSeconds / 60} Min. · ${item.licenseName.ifBlank { "Lizenz unklar" }}",
-                fontSize = 12.sp, color = Color(0xFF94A3B8)
+                fontSize = 12.sp, color = NtMuted
             )
             var topic by remember(item.id) { mutableStateOf(ProgramPlanner.normalizeTopic(item.genre)) }
             OutlinedTextField(value = topic, onValueChange = { topic = it.take(40) }, label = { Text("Thema") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             ApprovalRules.autoBlockReason(item)?.let { reason ->
-                Text("Keine Auto-Freigabe, weil: $reason", fontSize = 11.sp, color = Color(0xFFFBBF24))
+                Text("Keine Auto-Freigabe, weil: $reason", fontSize = 11.sp, color = NtWarn)
             }
-            if (item.safeStreamNote.isNotBlank()) Text(item.safeStreamNote, fontSize = 11.sp, color = Color(0xFFFDE68A))
+            if (item.safeStreamNote.isNotBlank()) Text(item.safeStreamNote, fontSize = 11.sp, color = NtWarnSoft)
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-                border = BorderStroke(1.dp, Color(0x22FFFFFF))
+                colors = CardDefaults.cardColors(containerColor = NtSurface),
+                border = BorderStroke(1.dp, NtStroke)
             ) {
                 Text(
                     "Mit „Freigeben“ bestätigst du: angesehen und angehört, keine fremde Musik, Logos oder Aufnahmen, die nicht gesendet werden dürfen.",
-                    fontSize = 11.sp, color = Color(0xFFCBD5E1), modifier = Modifier.padding(10.dp)
+                    fontSize = 11.sp, color = NtText2, modifier = Modifier.padding(10.dp)
                 )
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = { val err = onApprove(item, topic, true, false); if (err == null) done += 1 else approveError = item.id to err },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                    colors = ButtonDefaults.buttonColors(containerColor = NtSuccess),
                     modifier = Modifier.weight(1f).heightIn(min = 52.dp)
                 ) { Text("Freigeben · Kick", maxLines = 1) }
                 OutlinedButton(
@@ -113,12 +113,12 @@ fun QuickReviewScreen(
                 ) { Text("Kick + Twitch", maxLines = 1) }
             }
             approveError?.takeIf { it.first == item.id }?.let { (_, reason) ->
-                Text("Freigabe nicht möglich: $reason. Bitte ablehnen.", fontSize = 13.sp, color = Color(0xFFFCA5A5), fontWeight = FontWeight.SemiBold)
+                Text("Freigabe nicht möglich: $reason. Bitte ablehnen.", fontSize = 13.sp, color = NtDangerText, fontWeight = FontWeight.SemiBold)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = { onReject(item); done += 1 },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE5484D)),
+                    colors = ButtonDefaults.buttonColors(containerColor = NtLive),
                     modifier = Modifier.weight(1f).heightIn(min = 52.dp)
                 ) { Text("Ablehnen", maxLines = 1) }
                 OutlinedButton(

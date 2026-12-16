@@ -29,10 +29,10 @@ import com.quoterbackflip.nighttv.live.KickTitleUpdater
 @Composable
 fun KickLoginDialog(loginUrl: String, onRedirect: (String) -> Unit, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(color = Color(0xFF0D121C), modifier = Modifier.fillMaxSize()) {
+        Surface(color = NtInk, modifier = Modifier.fillMaxSize()) {
             Column {
                 TextButton(onClick = onDismiss, modifier = Modifier.padding(4.dp)) { Text("Abbrechen") }
-                Text("Bei Kick anmelden und den Zugriff erlauben.", fontSize = 12.sp, color = Color(0xFF94A3B8), modifier = Modifier.padding(horizontal = 12.dp))
+                Text("Bei Kick anmelden und den Zugriff erlauben.", fontSize = 12.sp, color = NtMuted, modifier = Modifier.padding(horizontal = 12.dp))
                 AndroidView(
                     modifier = Modifier.fillMaxWidth().fillMaxSize(),
                     factory = { ctx ->

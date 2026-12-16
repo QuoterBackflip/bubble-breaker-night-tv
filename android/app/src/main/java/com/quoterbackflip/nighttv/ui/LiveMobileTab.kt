@@ -1,5 +1,14 @@
 package com.quoterbackflip.nighttv.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.NightsStay
+import androidx.compose.material.icons.filled.Podcasts
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Title
+import androidx.compose.material3.MaterialTheme
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -122,30 +131,38 @@ fun LiveMobileTab(
     ) {
         // --- Status ---------------------------------------------------------
         Card(
-            colors = CardDefaults.cardColors(containerColor = if (active) Color(0xFF3B0D12) else Color(0xFF131926)),
-            border = BorderStroke(1.dp, if (active) Color(0xFFE5484D) else Color(0x22FFFFFF)),
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+            border = BorderStroke(1.dp, if (active) NtLive.copy(alpha = 0.6f) else NtStroke),
+            shape = MaterialTheme.shapes.large,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                Modifier.fillMaxWidth().background(if (active) NtLiveBrush else NtHeroBrush).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                NtPill(
+                    when (status.phase) { LivePhase.LIVE -> "ON AIR"; LivePhase.CONNECTING -> "VERBINDE"; LivePhase.ERROR -> "FEHLER"; LivePhase.IDLE -> "BEREIT" },
+                    when (status.phase) { LivePhase.LIVE -> NtLive; LivePhase.CONNECTING -> NtWarn; LivePhase.ERROR -> NtDangerText; LivePhase.IDLE -> NtAccent }
+                )
                 val headline = when (status.phase) {
                     LivePhase.LIVE -> "● LIVE seit ${formatElapsed(now - status.startedAtMs)}"
                     LivePhase.CONNECTING -> "Verbinde mit den Plattformen …"
                     LivePhase.ERROR -> "Live-Sendung mit Fehler beendet"
                     LivePhase.IDLE -> "Nicht live"
                 }
-                Text(headline, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = if (active) Color(0xFFFF8A8F) else Color.White)
-                if (status.currentTitle.isNotBlank()) Text("Jetzt: ${status.currentTitle}", fontSize = 13.sp, color = Color(0xFFCBD5E1))
-                if (active && status.pollLine.isNotBlank()) Text("Abstimmung: ${status.pollLine}", fontSize = 12.sp, color = Color(0xFFC8FA72))
-                status.destinations.forEach { Text("${it.id.label}: ${it.state}", fontSize = 12.sp, color = Color(0xFF94A3B8)) }
-                if (!active && status.message.isNotBlank()) Text(status.message, fontSize = 12.sp, color = if (status.phase == LivePhase.ERROR) Color(0xFFFCA5A5) else Color(0xFF94A3B8))
-                Text("Sendeliste: $approvedCount freigegebene Videos · Bauchbinde ${if (showLowerThird) "an" else "aus"} · Bumper ${if (bumperEnabled) "an" else "aus"} · ${if (shuffleEnabled) "Zufall" else "der Reihe nach"}", fontSize = 11.sp, color = Color(0xFF64748B))
+                Text(headline, fontFamily = NtDisplay, fontWeight = FontWeight.Bold, fontSize = 24.sp, color = if (active) NtLiveText else NtText)
+                if (status.currentTitle.isNotBlank()) Text("Jetzt: ${status.currentTitle}", fontSize = 13.sp, color = NtText2)
+                if (active && status.pollLine.isNotBlank()) Text("Abstimmung: ${status.pollLine}", fontSize = 12.sp, color = NtAccent)
+                status.destinations.forEach { Text("${it.id.label}: ${it.state}", fontSize = 12.sp, color = NtMuted) }
+                if (!active && status.message.isNotBlank()) Text(status.message, fontSize = 12.sp, color = if (status.phase == LivePhase.ERROR) NtDangerText else NtMuted)
+                Text("Sendeliste: $approvedCount freigegebene Videos · Bauchbinde ${if (showLowerThird) "an" else "aus"} · Bumper ${if (bumperEnabled) "an" else "aus"} · ${if (shuffleEnabled) "Zufall" else "der Reihe nach"}", fontSize = 11.sp, color = NtFaint)
             }
         }
 
         if (!active) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = confirmRights, onCheckedChange = { confirmRights = it })
-                Text("Ich bestätige, dass jedes Video der Sendeliste samt Musik- und Drittrechten auf den gewählten Plattformen gesendet werden darf.", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                Text("Ich bestätige, dass jedes Video der Sendeliste samt Musik- und Drittrechten auf den gewählten Plattformen gesendet werden darf.", fontSize = 12.sp, color = NtText2)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -165,455 +182,469 @@ fun LiveMobileTab(
                         }
                     },
                     enabled = approvedCount > 0,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC8FA72), contentColor = Color(0xFF0D121C))
-                ) { Text("Live gehen", fontWeight = FontWeight.Bold) }
+                    colors = ButtonDefaults.buttonColors(containerColor = NtAccent, contentColor = NtInk)
+                    , modifier = Modifier.weight(1f).heightIn(min = 54.dp)
+                ) { Text("Live gehen", fontWeight = FontWeight.Bold, fontSize = 16.sp) }
             } else {
-                OutlinedButton(onClick = { LiveStreamEngine.skip() }) { Text("Nächster Clip") }
+                OutlinedButton(onClick = { LiveStreamEngine.skip() }, modifier = Modifier.weight(1f).heightIn(min = 54.dp)) { Text("Nächster Clip") }
                 Button(
                     onClick = { LiveStreamEngine.stop() },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE5484D))
-                ) { Text("Live beenden") }
+                    colors = ButtonDefaults.buttonColors(containerColor = NtLive, contentColor = NtText),
+                    modifier = Modifier.weight(1f).heightIn(min = 54.dp)
+                ) { Text("Live beenden", fontWeight = FontWeight.Bold) }
             }
         }
         if (active) {
             TextButton(onClick = { LiveStreamEngine.testGreeting() }) { Text("Begrüßung testen") }
         }
-        if (formMessage.isNotBlank()) Text(formMessage, fontSize = 12.sp, color = Color(0xFFFBBF24))
+        if (formMessage.isNotBlank()) Text(formMessage, fontSize = 12.sp, color = NtWarn)
 
-        // --- Ziele ------------------------------------------------------------
-        settings.destinations.forEach { destination ->
+        NtSectionTitle("Einstellungen")
+        NtCollapsible(key = "live_dest", title = "Plattformen & Bild", icon = Icons.Default.Podcasts, summary = settings.destinations.filter { it.enabled }.joinToString(" + ") { it.id.label }.ifBlank { "Kein Ziel aktiv" } + " · ${settings.videoKbps} kbit/s", initiallyOpen = !active, accent = NtAccent) {
+            // --- Ziele ------------------------------------------------------------
+            settings.destinations.forEach { destination ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = NtSurfaceHi),
+                    border = BorderStroke(1.dp, NtStroke),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(destination.id.label, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                            Switch(
+                                checked = destination.enabled,
+                                enabled = !active,
+                                onCheckedChange = { checked -> updateDestination(destination.id) { it.copy(enabled = checked) } }
+                            )
+                        }
+                        OutlinedTextField(
+                            value = urlInputs[destination.id].orEmpty(),
+                            onValueChange = { urlInputs = urlInputs + (destination.id to it) },
+                            label = { Text("Server-Adresse") },
+                            placeholder = { Text(if (destination.id == LiveDestinationId.KICK) "rtmps://….live-video.net/app" else "rtmp://live.twitch.tv/app") },
+                            singleLine = true,
+                            enabled = !active,
+                            textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = keyInputs.value[destination.id].orEmpty(),
+                            onValueChange = { keyInputs.value = keyInputs.value + (destination.id to it) },
+                            label = { Text(if (destination.streamKey.isNotBlank()) "Streamschlüssel (gespeichert ${LivePolicy.maskKey(destination.streamKey)})" else "Streamschlüssel") },
+                            singleLine = true,
+                            enabled = !active,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (destination.streamKey.isNotBlank() && !active) {
+                            TextButton(onClick = { updateDestination(destination.id) { it.copy(streamKey = "") }; formMessage = "Schlüssel für ${destination.id.label} gelöscht." }) {
+                                Text("Schlüssel löschen")
+                            }
+                        }
+                    }
+                }
+            }
+
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                colors = CardDefaults.cardColors(containerColor = NtSurfaceHi),
+                border = BorderStroke(1.dp, NtStroke),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = kbpsInput,
+                        onValueChange = { kbpsInput = it.filter(Char::isDigit).take(4) },
+                        label = { Text("Videobitrate (kbit/s, ${LivePolicy.MIN_VIDEO_KBPS}–${LivePolicy.MAX_VIDEO_KBPS})") },
+                        singleLine = true,
+                        enabled = !active,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Ton auch am Handy abspielen", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = settings.phoneAudio, enabled = !active, onCheckedChange = { checked ->
+                            settings = settings.copy(phoneAudio = checked); store.save(settings)
+                        })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Bild füllen (4:3-Videos ohne schwarze Ränder, oben/unten wird etwas abgeschnitten)", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = settings.fillScreen, enabled = !active, onCheckedChange = { checked ->
+                            settings = settings.copy(fillScreen = checked); store.save(settings)
+                        })
+                    }
+                    Button(onClick = { saveSettings() }, enabled = !active) { Text("Ziele speichern") }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "Server-Adresse und Streamschlüssel stehen bei Twitch im Creator-Dashboard unter „Einstellungen → Stream“, bei Kick in den Stream-Einstellungen. " +
+                            "Schlüssel werden verschlüsselt auf diesem Gerät gespeichert (Android Keystore). Gesendet wird nur das Sendebild in 720p – kein Bildschirm, keine Prüfvorschau. " +
+                            "Bei Twitch und Kick gleichzeitig verdoppelt sich die Upload-Bandbreite.",
+                        fontSize = 11.sp,
+                        color = NtMuted
+                    )
+                }
+            }
+        }
+
+        NtCollapsible(key = "live_chat", title = "Chat & Zuschauer", icon = Icons.Default.Forum, summary = listOfNotNull(chatSettings.twitchChannel.takeIf { it.isNotBlank() }?.let { "Twitch #$it" }, chatSettings.kickChannel.takeIf { it.isNotBlank() }?.let { "Kick $it" }).joinToString(" · ").ifBlank { "Kein Chat verbunden" } + " · ${wishes.size} Wünsche", initiallyOpen = false, accent = NtAccent) {
+            // --- Zuschauer-Abstimmung -------------------------------------------------
+            Card(
+                colors = CardDefaults.cardColors(containerColor = NtSurfaceHi),
+                border = BorderStroke(1.dp, NtStroke),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(destination.id.label, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                        Switch(
-                            checked = destination.enabled,
-                            enabled = !active,
-                            onCheckedChange = { checked -> updateDestination(destination.id) { it.copy(enabled = checked) } }
-                        )
+                        Text("Zuschauer-Abstimmung", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = chatSettings.pollEnabled, enabled = !active, onCheckedChange = { checked ->
+                            chatSettings = chatSettings.copy(pollEnabled = checked); chatStore.save(chatSettings)
+                        })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("!wunsch nur für Mods", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = chatSettings.modCommandsOnly, enabled = !active, onCheckedChange = { checked ->
+                            chatSettings = chatSettings.copy(modCommandsOnly = checked); chatStore.save(chatSettings)
+                        })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Begrüßungs-Bot (neuester Zuschauer, max. alle 5 Min.)", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = chatSettings.greetEnabled, enabled = !active, onCheckedChange = { checked ->
+                            chatSettings = chatSettings.copy(greetEnabled = checked); chatStore.save(chatSettings)
+                        })
                     }
                     OutlinedTextField(
-                        value = urlInputs[destination.id].orEmpty(),
-                        onValueChange = { urlInputs = urlInputs + (destination.id to it) },
-                        label = { Text("Server-Adresse") },
-                        placeholder = { Text(if (destination.id == LiveDestinationId.KICK) "rtmps://….live-video.net/app" else "rtmp://live.twitch.tv/app") },
+                        value = chatSettings.twitchChannel,
+                        onValueChange = { chatSettings = chatSettings.copy(twitchChannel = it); chatStore.save(chatSettings) },
+                        label = { Text("Twitch-Kanalname") },
                         singleLine = true,
                         enabled = !active,
-                        textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
-                        value = keyInputs.value[destination.id].orEmpty(),
-                        onValueChange = { keyInputs.value = keyInputs.value + (destination.id to it) },
-                        label = { Text(if (destination.streamKey.isNotBlank()) "Streamschlüssel (gespeichert ${LivePolicy.maskKey(destination.streamKey)})" else "Streamschlüssel") },
+                        value = chatSettings.kickChannel,
+                        onValueChange = { chatSettings = chatSettings.copy(kickChannel = it); chatStore.save(chatSettings) },
+                        label = { Text("Kick-Kanalname oder Chatroom-ID") },
                         singleLine = true,
                         enabled = !active,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (destination.streamKey.isNotBlank() && !active) {
-                        TextButton(onClick = { updateDestination(destination.id) { it.copy(streamKey = "") }; formMessage = "Schlüssel für ${destination.id.label} gelöscht." }) {
-                            Text("Schlüssel löschen")
+                    Text(
+                        "Gesendet wird in Themenblöcken zu je 3 Videos. In den letzten 10 Minuten des letzten Videos eines Blocks stehen oben rechts drei Themen zur Wahl – " +
+                            "Zuschauer tippen 1, 2 oder 3, das Gewinnerthema läuft als nächster Block. In der letzten Minute erscheint „Gleich im Programm“. " +
+                            "Chat-Befehle: !wunsch Thema (neues Thema wünschen – die App sucht Videos, du prüfst sie, danach laufen sie als Nächstes), " +
+                            "Umfrage: 3 Minuten nach Clipbeginn fragt das Bild 5 Minuten lang „Wie findest du das Video?“ – !top, !neutral oder !flop (auch mit Punkt). Die Bewertung wird nur erfasst (Sendeliste → „Schlechteste zuerst“), sie ändert nicht, wie oft ein Video läuft. !skip: Clip überspringen. " +
+                            "!skip: zwei verschiedene Zuschauer (Twitch und Kick zählen zusammen) oder ein Mod sofort – im Bild wird es nicht beworben. " +
+                            "„!wunsch nur für Mods“: Wünsche nehmen dann nur Moderatoren und du selbst an. " +
+                            "Der Begrüßungs-Bot zeigt höchstens alle 5 Minuten „Willkommen, Name!“ im Bild – für die Person, die zuletzt zum ersten Mal geschrieben hat. " +
+                            "Deine eigenen Nachrichten zählen für die Begrüßung nicht – zum Testen ein zweites Konto nehmen oder „Begrüßung testen“. " +
+                            "Der Chat wird nur gelesen, die App schreibt nichts hinein. Falls Kick den Kanalnamen blockiert, trag die Chatroom-ID (nur Ziffern) ein.",
+                        fontSize = 11.sp,
+                        color = NtMuted
+                    )
+                }
+            }
+
+            // --- Wunschliste ---------------------------------------------------------------
+            Card(
+                colors = CardDefaults.cardColors(containerColor = NtSurfaceHi),
+                border = BorderStroke(1.dp, NtStroke),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Wunschliste aus dem Chat (${wishes.size})", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    if (wishes.isEmpty()) {
+                        Text("Noch keine Wünsche. Zuschauer schreiben z. B. „!wunsch Dinosaurier“.", fontSize = 12.sp, color = NtMuted)
+                    }
+                    wishes.forEach { wish ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("${wish.topic} · von ${wish.user} (${wish.platform})", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { viewerStore.removeWish(wish.topic); wishes = viewerStore.wishes() }) { Text("Löschen") }
+                        }
+                    }
+                    Text("Die App sucht jede Minute den ältesten Wunsch. Treffer landen im Tab „Prüfen“ mit ★. Gibst du sie frei, kommen sie automatisch in die Sendeliste und laufen als Nächstes.", fontSize = 11.sp, color = NtMuted)
+                }
+            }
+        }
+
+        NtCollapsible(key = "live_titles", title = "Streamtitel", icon = Icons.Default.Title, summary = "Kick und Twitch · Thema im Titel", initiallyOpen = false, accent = NtInfo) {
+            // --- Streamtitel automatisch (Kick) ---------------------------------------------
+            val kickAuthStore = remember(context) { com.quoterbackflip.nighttv.live.KickAuthStore(context) }
+            var kickAuth by remember { mutableStateOf(kickAuthStore.load()) }
+            var kickLoginUrl by remember { mutableStateOf<String?>(null) }
+            var kickAuthMessage by remember { mutableStateOf("") }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = NtSurfaceHi),
+                border = BorderStroke(1.dp, NtStroke),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Streamtitel automatisch (Kick)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = kickAuth.enabled, onCheckedChange = { checked ->
+                            kickAuth = kickAuth.copy(enabled = checked); kickAuthStore.save(kickAuth)
+                        })
+                    }
+                    Text(
+                        if (kickAuth.loggedIn) "✓ Bei Kick angemeldet" else "Nicht angemeldet",
+                        fontSize = 13.sp, color = if (kickAuth.loggedIn) NtSuccess else NtWarn
+                    )
+                    OutlinedTextField(
+                        value = kickAuth.template,
+                        onValueChange = { kickAuth = kickAuth.copy(template = it.take(140)); kickAuthStore.save(kickAuth) },
+                        label = { Text("Titel-Vorlage für Kick und Twitch ({thema}, {titel})") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = kickAuth.clientId,
+                        onValueChange = { kickAuth = kickAuth.copy(clientId = it.trim()); kickAuthStore.save(kickAuth) },
+                        label = { Text("Kick Client-ID") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = kickAuth.clientSecret,
+                        onValueChange = { kickAuth = kickAuth.copy(clientSecret = it.trim()); kickAuthStore.save(kickAuth) },
+                        label = { Text("Kick Client-Secret") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { kickLoginUrl = com.quoterbackflip.nighttv.live.KickTitleUpdater.buildLoginUrl(context, kickAuth.clientId) },
+                            enabled = kickAuth.configured
+                        ) { Text(if (kickAuth.loggedIn) "Neu anmelden" else "Bei Kick anmelden") }
+                        if (kickAuth.loggedIn) {
+                            OutlinedButton(onClick = {
+                                com.quoterbackflip.nighttv.live.KickTitleUpdater.logout(context); kickAuth = kickAuthStore.load(); kickAuthMessage = "Abgemeldet."
+                            }) { Text("Abmelden") }
+                        }
+                    }
+                    // Ausweg, wenn das eingebettete Fenster nicht lädt: im normalen Browser anmelden und die Adresse zurückkopieren.
+                    var browserUrl by remember { mutableStateOf("") }
+                    var pasted by remember { mutableStateOf("") }
+                    TextButton(
+                        onClick = {
+                            val url = com.quoterbackflip.nighttv.live.KickTitleUpdater.buildLoginUrl(context, kickAuth.clientId)
+                            browserUrl = url
+                            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+                        },
+                        enabled = kickAuth.configured
+                    ) { Text("Fenster lädt nicht? Im Browser anmelden") }
+                    if (browserUrl.isNotBlank()) {
+                        Text(
+                            "Im Browser anmelden und „Erlauben“ tippen. Danach zeigt der Browser eine Fehlerseite (localhost) – das ist richtig. " +
+                                "Die komplette Adresse aus der Adresszeile kopieren (beginnt mit http://localhost/nighttv-callback?code=…) und hier einfügen:",
+                            fontSize = 11.sp, color = NtMuted
+                        )
+                        OutlinedTextField(
+                            value = pasted,
+                            onValueChange = { pasted = it.trim() },
+                            label = { Text("Adresse aus dem Browser") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                kickAuthMessage = "Melde an …"
+                                com.quoterbackflip.nighttv.live.KickTitleUpdater.finishLogin(context, pasted) { error ->
+                                    kickAuth = kickAuthStore.load()
+                                    kickAuthMessage = error ?: "Angemeldet – der Titel wird ab dem nächsten Themenblock gesetzt."
+                                    if (error == null) { browserUrl = ""; pasted = "" }
+                                }
+                            },
+                            enabled = pasted.contains("code=")
+                        ) { Text("Anmeldung abschließen") }
+                    }
+                    if (kickAuthMessage.isNotBlank()) Text(kickAuthMessage, fontSize = 12.sp, color = NtText2)
+                    Text(
+                        "Einmalig: Auf kick.com → Einstellungen → Developer eine App anlegen. Als Redirect-URL genau " +
+                            "${com.quoterbackflip.nighttv.live.KickTitleUpdater.REDIRECT_URI} eintragen, die Berechtigungen „Kanal lesen“ und „Kanal schreiben“ " +
+                            "(channel:read, channel:write) wählen, dann Client-ID und Client-Secret hier einfügen und anmelden. " +
+                            "Der Titel wird bei jedem neuen Themenblock geändert, höchstens alle 2 Minuten.",
+                        fontSize = 11.sp, color = NtMuted
+                    )
+                }
+            }
+            kickLoginUrl?.let { url ->
+                KickLoginDialog(
+                    loginUrl = url,
+                    onRedirect = { redirect ->
+                        kickLoginUrl = null
+                        kickAuthMessage = "Melde an …"
+                        com.quoterbackflip.nighttv.live.KickTitleUpdater.finishLogin(context, redirect) { error ->
+                            kickAuth = kickAuthStore.load()
+                            kickAuthMessage = error ?: "Angemeldet – der Titel wird ab dem nächsten Themenblock gesetzt."
+                        }
+                    },
+                    onDismiss = { kickLoginUrl = null }
+                )
+            }
+
+            // --- Streamtitel automatisch (Twitch) -------------------------------------------
+            val twitchAuthStore = remember(context) { com.quoterbackflip.nighttv.live.TwitchAuthStore(context) }
+            var twitchAuth by remember { mutableStateOf(twitchAuthStore.load()) }
+            var twitchCode by remember { mutableStateOf<com.quoterbackflip.nighttv.live.TwitchTitleUpdater.DeviceCode?>(null) }
+            var twitchAuthMessage by remember { mutableStateOf("") }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = NtSurfaceHi),
+                border = BorderStroke(1.dp, NtStroke),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Streamtitel automatisch (Twitch)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = twitchAuth.enabled, onCheckedChange = { checked ->
+                            twitchAuth = twitchAuth.copy(enabled = checked); twitchAuthStore.save(twitchAuth)
+                        })
+                    }
+                    Text(
+                        if (twitchAuth.loggedIn) "✓ Bei Twitch angemeldet als ${twitchAuth.login}" else "Nicht angemeldet",
+                        fontSize = 13.sp, color = if (twitchAuth.loggedIn) NtSuccess else NtWarn
+                    )
+                    OutlinedTextField(
+                        value = twitchAuth.clientId,
+                        onValueChange = { twitchAuth = twitchAuth.copy(clientId = it.trim()); twitchAuthStore.save(twitchAuth) },
+                        label = { Text("Twitch Client-ID") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                twitchAuthMessage = "Hole Code von Twitch …"
+                                com.quoterbackflip.nighttv.live.TwitchTitleUpdater.startLogin(
+                                    context,
+                                    onCode = { code ->
+                                        twitchCode = code
+                                        twitchAuthMessage = "Bestätige auf Twitch den Code ${code.userCode}."
+                                        runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(code.verificationUri))) }
+                                    },
+                                    done = { error ->
+                                        twitchCode = null
+                                        twitchAuth = twitchAuthStore.load()
+                                        twitchAuthMessage = error?.let { "Anmeldung fehlgeschlagen: $it" } ?: "Angemeldet – der Titel wird ab dem nächsten Themenblock gesetzt."
+                                    }
+                                )
+                            },
+                            enabled = twitchAuth.clientId.isNotBlank() && twitchCode == null
+                        ) { Text(if (twitchAuth.loggedIn) "Neu anmelden" else "Bei Twitch anmelden") }
+                        if (twitchCode != null) {
+                            OutlinedButton(onClick = { com.quoterbackflip.nighttv.live.TwitchTitleUpdater.cancelLogin(); twitchCode = null; twitchAuthMessage = "Abgebrochen." }) { Text("Abbrechen") }
+                        } else if (twitchAuth.loggedIn) {
+                            OutlinedButton(onClick = {
+                                com.quoterbackflip.nighttv.live.TwitchTitleUpdater.logout(context); twitchAuth = twitchAuthStore.load(); twitchAuthMessage = "Abgemeldet."
+                            }) { Text("Abmelden") }
+                        }
+                    }
+                    twitchCode?.let { code ->
+                        Text("Code: ${code.userCode}", fontWeight = FontWeight.Bold, fontSize = 22.sp, color = NtAccent)
+                        Text("Der Browser öffnet twitch.tv/activate – dort anmelden, Code bestätigen und „Autorisieren“ tippen. Danach zurück in die App, sie merkt es von selbst.", fontSize = 11.sp, color = NtMuted)
+                    }
+                    if (twitchAuth.loggedIn) {
+                        TextButton(onClick = {
+                            twitchAuthMessage = "Sende Testtitel …"
+                            val kickTemplate = com.quoterbackflip.nighttv.live.KickAuthStore(context).load().template
+                            val title = com.quoterbackflip.nighttv.live.KickTitleUpdater.render(kickTemplate, "Weltraum", "Testvideo")
+                            com.quoterbackflip.nighttv.live.TwitchTitleUpdater.sendNow(context, title, "Weltraum") { line -> twitchAuthMessage = line }
+                        }) { Text("Titel jetzt testen (Thema Weltraum)") }
+                    }
+                    if (twitchAuthMessage.isNotBlank()) Text(twitchAuthMessage, fontSize = 12.sp, color = NtText2)
+                    Text(
+                        "Einmalig: Auf dev.twitch.tv/console eine Anwendung registrieren – OAuth-Redirect-URL http://localhost, " +
+                            "Kategorie z. B. „Broadcaster Suite“, Clienttyp „Öffentlich“ (Public). Die Client-ID hier einfügen und anmelden. " +
+                            "Es wird kein Client-Secret gebraucht. Die Titel-Vorlage steht oben im Kick-Bereich und gilt für beide. " +
+                            "Bei jedem Themenblock wechseln auch Kategorie (z. B. Weltraum → Science & Technology, Tiere → Animals, Musik → Music, sonst Just Chatting) und Tags.",
+                        fontSize = 11.sp, color = NtMuted
+                    )
+                }
+            }
+        }
+
+        NtCollapsible(key = "live_auto", title = "Automatik", icon = Icons.Default.NightsStay, summary = (if (chatSettings.nightMode) "Nachtmodus ${chatSettings.nightStartHour}–${chatSettings.nightEndHour} Uhr" else "Nachtmodus aus") + (if (chatSettings.autoApproveKick) " · Auto-Freigabe an" else ""), initiallyOpen = false, accent = NtWarn) {
+            // --- Automatik: Nachtmodus & Auto-Freigabe ------------------------------------
+            Card(
+                colors = CardDefaults.cardColors(containerColor = NtSurfaceHi),
+                border = BorderStroke(1.dp, NtStroke),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Automatik", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Nachtmodus", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = chatSettings.nightMode, onCheckedChange = { checked ->
+                            chatSettings = chatSettings.copy(nightMode = checked); chatStore.save(chatSettings)
+                        })
+                    }
+                    if (chatSettings.nightMode) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = chatSettings.nightStartHour.toString(),
+                                onValueChange = { v -> v.filter(Char::isDigit).take(2).toIntOrNull()?.takeIf { it in 0..23 }?.let { chatSettings = chatSettings.copy(nightStartHour = it); chatStore.save(chatSettings) } },
+                                label = { Text("von (Uhr)") }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = chatSettings.nightEndHour.toString(),
+                                onValueChange = { v -> v.filter(Char::isDigit).take(2).toIntOrNull()?.takeIf { it in 0..23 }?.let { chatSettings = chatSettings.copy(nightEndHour = it); chatStore.save(chatSettings) } },
+                                label = { Text("bis (Uhr)") }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Text("Nachts laufen nur freigegebene Videos. Neue Wünsche werden angenommen und im Bild mit „kommt morgen ins Programm“ angekündigt – außer die Auto-Freigabe ist an.", fontSize = 11.sp, color = NtMuted)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Auto-Freigabe sicherer Quellen (nur Kick)", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = chatSettings.autoApproveKick, onCheckedChange = { checked ->
+                            chatSettings = chatSettings.copy(autoApproveKick = checked); chatStore.save(chatSettings)
+                        })
+                    }
+                    Text(
+                        "Gibt Kandidaten ohne dich frei und legt sie in die Sendeliste: NASA, FedFlix, Blender-Filme sowie Commons/Open-Source-Movies mit gemeinfreier, CC0- oder CC-BY-Lizenz; " +
+                            "20–150 Min., keine Filme, keine Musikvideos, keine Musik-Hinweise im Titel. Diese Videos werden NIE an Twitch gesendet. " +
+                            "Sie wurden nicht angesehen – fremde Musik oder Logos sind möglich. Das Risiko liegt bei dir.",
+                        fontSize = 11.sp,
+                        color = if (chatSettings.autoApproveKick) NtWarn else NtMuted
+                    )
+                }
+            }
+        }
+
+        NtCollapsible(key = "live_log", title = "Sendeprotokoll", icon = Icons.Default.ReceiptLong, summary = status.log.lastOrNull()?.take(60) ?: "Noch keine Einträge", initiallyOpen = active, accent = NtMuted) {
+            // Nach einem Absturz oder Neustart der App: gespeichertes Protokoll der letzten Sendung zeigen.
+            if (!active && status.log.isEmpty()) {
+                val saved = remember { com.quoterbackflip.nighttv.live.LiveStreamEngine.savedLog(context, 40) }
+                if (saved.isNotEmpty()) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = NtInk),
+                        border = BorderStroke(1.dp, NtStroke),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text("Gespeichertes Protokoll (letzte Sendung)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            saved.reversed().forEach {
+                                Text(it, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = NtMuted)
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // --- Zuschauer-Abstimmung -------------------------------------------------
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Zuschauer-Abstimmung", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = chatSettings.pollEnabled, enabled = !active, onCheckedChange = { checked ->
-                        chatSettings = chatSettings.copy(pollEnabled = checked); chatStore.save(chatSettings)
-                    })
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("!wunsch nur für Mods", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = chatSettings.modCommandsOnly, enabled = !active, onCheckedChange = { checked ->
-                        chatSettings = chatSettings.copy(modCommandsOnly = checked); chatStore.save(chatSettings)
-                    })
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Begrüßungs-Bot (neuester Zuschauer, max. alle 5 Min.)", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = chatSettings.greetEnabled, enabled = !active, onCheckedChange = { checked ->
-                        chatSettings = chatSettings.copy(greetEnabled = checked); chatStore.save(chatSettings)
-                    })
-                }
-                OutlinedTextField(
-                    value = chatSettings.twitchChannel,
-                    onValueChange = { chatSettings = chatSettings.copy(twitchChannel = it) },
-                    label = { Text("Twitch-Kanalname") },
-                    singleLine = true,
-                    enabled = !active,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = chatSettings.kickChannel,
-                    onValueChange = { chatSettings = chatSettings.copy(kickChannel = it) },
-                    label = { Text("Kick-Kanalname oder Chatroom-ID") },
-                    singleLine = true,
-                    enabled = !active,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    "Gesendet wird in Themenblöcken zu je 3 Videos. In den letzten 10 Minuten des letzten Videos eines Blocks stehen oben rechts drei Themen zur Wahl – " +
-                        "Zuschauer tippen 1, 2 oder 3, das Gewinnerthema läuft als nächster Block. In der letzten Minute erscheint „Gleich im Programm“. " +
-                        "Chat-Befehle: !wunsch Thema (neues Thema wünschen – die App sucht Videos, du prüfst sie, danach laufen sie als Nächstes), " +
-                        "Umfrage: 3 Minuten nach Clipbeginn fragt das Bild 5 Minuten lang „Wie findest du das Video?“ – !top, !neutral oder !flop (auch mit Punkt). Die Bewertung wird nur erfasst (Sendeliste → „Schlechteste zuerst“), sie ändert nicht, wie oft ein Video läuft. !skip: Clip überspringen. " +
-                        "!skip: zwei verschiedene Zuschauer (Twitch und Kick zählen zusammen) oder ein Mod sofort – im Bild wird es nicht beworben. " +
-                        "„!wunsch nur für Mods“: Wünsche nehmen dann nur Moderatoren und du selbst an. " +
-                        "Der Begrüßungs-Bot zeigt höchstens alle 5 Minuten „Willkommen, Name!“ im Bild – für die Person, die zuletzt zum ersten Mal geschrieben hat. " +
-                        "Deine eigenen Nachrichten zählen für die Begrüßung nicht – zum Testen ein zweites Konto nehmen oder „Begrüßung testen“. " +
-                        "Der Chat wird nur gelesen, die App schreibt nichts hinein. Falls Kick den Kanalnamen blockiert, trag die Chatroom-ID (nur Ziffern) ein.",
-                    fontSize = 11.sp,
-                    color = Color(0xFF94A3B8)
-                )
-            }
-        }
-
-        // --- Wunschliste ---------------------------------------------------------------
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Wunschliste aus dem Chat (${wishes.size})", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                if (wishes.isEmpty()) {
-                    Text("Noch keine Wünsche. Zuschauer schreiben z. B. „!wunsch Dinosaurier“.", fontSize = 12.sp, color = Color(0xFF94A3B8))
-                }
-                wishes.forEach { wish ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${wish.topic} · von ${wish.user} (${wish.platform})", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { viewerStore.removeWish(wish.topic); wishes = viewerStore.wishes() }) { Text("Löschen") }
-                    }
-                }
-                Text("Die App sucht jede Minute den ältesten Wunsch. Treffer landen im Tab „Prüfen“ mit ★. Gibst du sie frei, kommen sie automatisch in die Sendeliste und laufen als Nächstes.", fontSize = 11.sp, color = Color(0xFF94A3B8))
-            }
-        }
-
-        // --- Streamtitel automatisch (Kick) ---------------------------------------------
-        val kickAuthStore = remember(context) { com.quoterbackflip.nighttv.live.KickAuthStore(context) }
-        var kickAuth by remember { mutableStateOf(kickAuthStore.load()) }
-        var kickLoginUrl by remember { mutableStateOf<String?>(null) }
-        var kickAuthMessage by remember { mutableStateOf("") }
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Streamtitel automatisch (Kick)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = kickAuth.enabled, onCheckedChange = { checked ->
-                        kickAuth = kickAuth.copy(enabled = checked); kickAuthStore.save(kickAuth)
-                    })
-                }
-                Text(
-                    if (kickAuth.loggedIn) "✓ Bei Kick angemeldet" else "Nicht angemeldet",
-                    fontSize = 13.sp, color = if (kickAuth.loggedIn) Color(0xFF34D399) else Color(0xFFFBBF24)
-                )
-                OutlinedTextField(
-                    value = kickAuth.template,
-                    onValueChange = { kickAuth = kickAuth.copy(template = it.take(140)); kickAuthStore.save(kickAuth) },
-                    label = { Text("Titel-Vorlage für Kick und Twitch ({thema}, {titel})") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = kickAuth.clientId,
-                    onValueChange = { kickAuth = kickAuth.copy(clientId = it.trim()); kickAuthStore.save(kickAuth) },
-                    label = { Text("Kick Client-ID") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = kickAuth.clientSecret,
-                    onValueChange = { kickAuth = kickAuth.copy(clientSecret = it.trim()); kickAuthStore.save(kickAuth) },
-                    label = { Text("Kick Client-Secret") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { kickLoginUrl = com.quoterbackflip.nighttv.live.KickTitleUpdater.buildLoginUrl(context, kickAuth.clientId) },
-                        enabled = kickAuth.configured
-                    ) { Text(if (kickAuth.loggedIn) "Neu anmelden" else "Bei Kick anmelden") }
-                    if (kickAuth.loggedIn) {
-                        OutlinedButton(onClick = {
-                            com.quoterbackflip.nighttv.live.KickTitleUpdater.logout(context); kickAuth = kickAuthStore.load(); kickAuthMessage = "Abgemeldet."
-                        }) { Text("Abmelden") }
-                    }
-                }
-                // Ausweg, wenn das eingebettete Fenster nicht lädt: im normalen Browser anmelden und die Adresse zurückkopieren.
-                var browserUrl by remember { mutableStateOf("") }
-                var pasted by remember { mutableStateOf("") }
-                TextButton(
-                    onClick = {
-                        val url = com.quoterbackflip.nighttv.live.KickTitleUpdater.buildLoginUrl(context, kickAuth.clientId)
-                        browserUrl = url
-                        runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
-                    },
-                    enabled = kickAuth.configured
-                ) { Text("Fenster lädt nicht? Im Browser anmelden") }
-                if (browserUrl.isNotBlank()) {
-                    Text(
-                        "Im Browser anmelden und „Erlauben“ tippen. Danach zeigt der Browser eine Fehlerseite (localhost) – das ist richtig. " +
-                            "Die komplette Adresse aus der Adresszeile kopieren (beginnt mit http://localhost/nighttv-callback?code=…) und hier einfügen:",
-                        fontSize = 11.sp, color = Color(0xFF94A3B8)
-                    )
-                    OutlinedTextField(
-                        value = pasted,
-                        onValueChange = { pasted = it.trim() },
-                        label = { Text("Adresse aus dem Browser") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = {
-                            kickAuthMessage = "Melde an …"
-                            com.quoterbackflip.nighttv.live.KickTitleUpdater.finishLogin(context, pasted) { error ->
-                                kickAuth = kickAuthStore.load()
-                                kickAuthMessage = error ?: "Angemeldet – der Titel wird ab dem nächsten Themenblock gesetzt."
-                                if (error == null) { browserUrl = ""; pasted = "" }
-                            }
-                        },
-                        enabled = pasted.contains("code=")
-                    ) { Text("Anmeldung abschließen") }
-                }
-                if (kickAuthMessage.isNotBlank()) Text(kickAuthMessage, fontSize = 12.sp, color = Color(0xFFCBD5E1))
-                Text(
-                    "Einmalig: Auf kick.com → Einstellungen → Developer eine App anlegen. Als Redirect-URL genau " +
-                        "${com.quoterbackflip.nighttv.live.KickTitleUpdater.REDIRECT_URI} eintragen, die Berechtigungen „Kanal lesen“ und „Kanal schreiben“ " +
-                        "(channel:read, channel:write) wählen, dann Client-ID und Client-Secret hier einfügen und anmelden. " +
-                        "Der Titel wird bei jedem neuen Themenblock geändert, höchstens alle 2 Minuten.",
-                    fontSize = 11.sp, color = Color(0xFF94A3B8)
-                )
-            }
-        }
-        kickLoginUrl?.let { url ->
-            KickLoginDialog(
-                loginUrl = url,
-                onRedirect = { redirect ->
-                    kickLoginUrl = null
-                    kickAuthMessage = "Melde an …"
-                    com.quoterbackflip.nighttv.live.KickTitleUpdater.finishLogin(context, redirect) { error ->
-                        kickAuth = kickAuthStore.load()
-                        kickAuthMessage = error ?: "Angemeldet – der Titel wird ab dem nächsten Themenblock gesetzt."
-                    }
-                },
-                onDismiss = { kickLoginUrl = null }
-            )
-        }
-
-        // --- Streamtitel automatisch (Twitch) -------------------------------------------
-        val twitchAuthStore = remember(context) { com.quoterbackflip.nighttv.live.TwitchAuthStore(context) }
-        var twitchAuth by remember { mutableStateOf(twitchAuthStore.load()) }
-        var twitchCode by remember { mutableStateOf<com.quoterbackflip.nighttv.live.TwitchTitleUpdater.DeviceCode?>(null) }
-        var twitchAuthMessage by remember { mutableStateOf("") }
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Streamtitel automatisch (Twitch)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = twitchAuth.enabled, onCheckedChange = { checked ->
-                        twitchAuth = twitchAuth.copy(enabled = checked); twitchAuthStore.save(twitchAuth)
-                    })
-                }
-                Text(
-                    if (twitchAuth.loggedIn) "✓ Bei Twitch angemeldet als ${twitchAuth.login}" else "Nicht angemeldet",
-                    fontSize = 13.sp, color = if (twitchAuth.loggedIn) Color(0xFF34D399) else Color(0xFFFBBF24)
-                )
-                OutlinedTextField(
-                    value = twitchAuth.clientId,
-                    onValueChange = { twitchAuth = twitchAuth.copy(clientId = it.trim()); twitchAuthStore.save(twitchAuth) },
-                    label = { Text("Twitch Client-ID") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            twitchAuthMessage = "Hole Code von Twitch …"
-                            com.quoterbackflip.nighttv.live.TwitchTitleUpdater.startLogin(
-                                context,
-                                onCode = { code ->
-                                    twitchCode = code
-                                    twitchAuthMessage = "Bestätige auf Twitch den Code ${code.userCode}."
-                                    runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(code.verificationUri))) }
-                                },
-                                done = { error ->
-                                    twitchCode = null
-                                    twitchAuth = twitchAuthStore.load()
-                                    twitchAuthMessage = error?.let { "Anmeldung fehlgeschlagen: $it" } ?: "Angemeldet – der Titel wird ab dem nächsten Themenblock gesetzt."
-                                }
-                            )
-                        },
-                        enabled = twitchAuth.clientId.isNotBlank() && twitchCode == null
-                    ) { Text(if (twitchAuth.loggedIn) "Neu anmelden" else "Bei Twitch anmelden") }
-                    if (twitchCode != null) {
-                        OutlinedButton(onClick = { com.quoterbackflip.nighttv.live.TwitchTitleUpdater.cancelLogin(); twitchCode = null; twitchAuthMessage = "Abgebrochen." }) { Text("Abbrechen") }
-                    } else if (twitchAuth.loggedIn) {
-                        OutlinedButton(onClick = {
-                            com.quoterbackflip.nighttv.live.TwitchTitleUpdater.logout(context); twitchAuth = twitchAuthStore.load(); twitchAuthMessage = "Abgemeldet."
-                        }) { Text("Abmelden") }
-                    }
-                }
-                twitchCode?.let { code ->
-                    Text("Code: ${code.userCode}", fontWeight = FontWeight.Bold, fontSize = 22.sp, color = Color(0xFFC8FA72))
-                    Text("Der Browser öffnet twitch.tv/activate – dort anmelden, Code bestätigen und „Autorisieren“ tippen. Danach zurück in die App, sie merkt es von selbst.", fontSize = 11.sp, color = Color(0xFF94A3B8))
-                }
-                if (twitchAuth.loggedIn) {
-                    TextButton(onClick = {
-                        twitchAuthMessage = "Sende Testtitel …"
-                        val kickTemplate = com.quoterbackflip.nighttv.live.KickAuthStore(context).load().template
-                        val title = com.quoterbackflip.nighttv.live.KickTitleUpdater.render(kickTemplate, "Weltraum", "Testvideo")
-                        com.quoterbackflip.nighttv.live.TwitchTitleUpdater.sendNow(context, title, "Weltraum") { line -> twitchAuthMessage = line }
-                    }) { Text("Titel jetzt testen (Thema Weltraum)") }
-                }
-                if (twitchAuthMessage.isNotBlank()) Text(twitchAuthMessage, fontSize = 12.sp, color = Color(0xFFCBD5E1))
-                Text(
-                    "Einmalig: Auf dev.twitch.tv/console eine Anwendung registrieren – OAuth-Redirect-URL http://localhost, " +
-                        "Kategorie z. B. „Broadcaster Suite“, Clienttyp „Öffentlich“ (Public). Die Client-ID hier einfügen und anmelden. " +
-                        "Es wird kein Client-Secret gebraucht. Die Titel-Vorlage steht oben im Kick-Bereich und gilt für beide. " +
-                        "Bei jedem Themenblock wechseln auch Kategorie (z. B. Weltraum → Science & Technology, Tiere → Animals, Musik → Music, sonst Just Chatting) und Tags.",
-                    fontSize = 11.sp, color = Color(0xFF94A3B8)
-                )
-            }
-        }
-
-        // --- Automatik: Nachtmodus & Auto-Freigabe ------------------------------------
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Automatik", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Nachtmodus", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = chatSettings.nightMode, onCheckedChange = { checked ->
-                        chatSettings = chatSettings.copy(nightMode = checked); chatStore.save(chatSettings)
-                    })
-                }
-                if (chatSettings.nightMode) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = chatSettings.nightStartHour.toString(),
-                            onValueChange = { v -> v.filter(Char::isDigit).take(2).toIntOrNull()?.takeIf { it in 0..23 }?.let { chatSettings = chatSettings.copy(nightStartHour = it); chatStore.save(chatSettings) } },
-                            label = { Text("von (Uhr)") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = chatSettings.nightEndHour.toString(),
-                            onValueChange = { v -> v.filter(Char::isDigit).take(2).toIntOrNull()?.takeIf { it in 0..23 }?.let { chatSettings = chatSettings.copy(nightEndHour = it); chatStore.save(chatSettings) } },
-                            label = { Text("bis (Uhr)") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Text("Nachts laufen nur freigegebene Videos. Neue Wünsche werden angenommen und im Bild mit „kommt morgen ins Programm“ angekündigt – außer die Auto-Freigabe ist an.", fontSize = 11.sp, color = Color(0xFF94A3B8))
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Auto-Freigabe sicherer Quellen (nur Kick)", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = chatSettings.autoApproveKick, onCheckedChange = { checked ->
-                        chatSettings = chatSettings.copy(autoApproveKick = checked); chatStore.save(chatSettings)
-                    })
-                }
-                Text(
-                    "Gibt Kandidaten ohne dich frei und legt sie in die Sendeliste: NASA, FedFlix, Blender-Filme sowie Commons/Open-Source-Movies mit gemeinfreier, CC0- oder CC-BY-Lizenz; " +
-                        "20–150 Min., keine Filme, keine Musikvideos, keine Musik-Hinweise im Titel. Diese Videos werden NIE an Twitch gesendet. " +
-                        "Sie wurden nicht angesehen – fremde Musik oder Logos sind möglich. Das Risiko liegt bei dir.",
-                    fontSize = 11.sp,
-                    color = if (chatSettings.autoApproveKick) Color(0xFFFBBF24) else Color(0xFF94A3B8)
-                )
-            }
-        }
-
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = kbpsInput,
-                    onValueChange = { kbpsInput = it.filter(Char::isDigit).take(4) },
-                    label = { Text("Videobitrate (kbit/s, ${LivePolicy.MIN_VIDEO_KBPS}–${LivePolicy.MAX_VIDEO_KBPS})") },
-                    singleLine = true,
-                    enabled = !active,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Ton auch am Handy abspielen", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = settings.phoneAudio, enabled = !active, onCheckedChange = { checked ->
-                        settings = settings.copy(phoneAudio = checked); store.save(settings)
-                    })
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Bild füllen (4:3-Videos ohne schwarze Ränder, oben/unten wird etwas abgeschnitten)", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = settings.fillScreen, enabled = !active, onCheckedChange = { checked ->
-                        settings = settings.copy(fillScreen = checked); store.save(settings)
-                    })
-                }
-                Button(onClick = { saveSettings() }, enabled = !active) { Text("Ziele speichern") }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    "Server-Adresse und Streamschlüssel stehen bei Twitch im Creator-Dashboard unter „Einstellungen → Stream“, bei Kick in den Stream-Einstellungen. " +
-                        "Schlüssel werden verschlüsselt auf diesem Gerät gespeichert (Android Keystore). Gesendet wird nur das Sendebild in 720p – kein Bildschirm, keine Prüfvorschau. " +
-                        "Bei Twitch und Kick gleichzeitig verdoppelt sich die Upload-Bandbreite.",
-                    fontSize = 11.sp,
-                    color = Color(0xFF94A3B8)
-                )
-            }
-        }
-
-        // Nach einem Absturz oder Neustart der App: gespeichertes Protokoll der letzten Sendung zeigen.
-        if (!active && status.log.isEmpty()) {
-            val saved = remember { com.quoterbackflip.nighttv.live.LiveStreamEngine.savedLog(context, 40) }
-            if (saved.isNotEmpty()) {
+            if (status.log.isNotEmpty()) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0D121C)),
-                    border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                    colors = CardDefaults.cardColors(containerColor = NtInk),
+                    border = BorderStroke(1.dp, NtStroke),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(Modifier.padding(12.dp)) {
-                        Text("Gespeichertes Protokoll (letzte Sendung)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        saved.reversed().forEach {
-                            Text(it, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF94A3B8))
+                        Text("Sendeprotokoll", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.width(4.dp))
+                        status.log.reversed().take(20).forEach {
+                            Text(it, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = NtMuted)
                         }
                     }
                 }
             }
         }
 
-        if (status.log.isNotEmpty()) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF0D121C)),
-                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(Modifier.padding(12.dp)) {
-                    Text("Sendeprotokoll", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Spacer(Modifier.width(4.dp))
-                    status.log.reversed().take(20).forEach {
-                        Text(it, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF94A3B8))
-                    }
-                }
-            }
-        }
     }
 }
 

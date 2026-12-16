@@ -104,7 +104,7 @@ fun VideoPlayerBox(
         ) {
             Text(
                 text = "Keine direkte HTTPS-Videovorschau geladen",
-                color = Color(0xFF94A3B8),
+                color = NtMuted,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(16.dp)
             )
@@ -415,7 +415,7 @@ fun VideoPlayerBox(
                 ) {
                     Text(
                         text = playerError ?: "",
-                        color = Color(0xFFFCA5A5),
+                        color = NtDangerText,
                         fontSize = 13.sp
                     )
                     Spacer(Modifier.height(10.dp))
@@ -428,7 +428,7 @@ fun VideoPlayerBox(
                             exoPlayer.playWhenReady = true
                         }
                     ) {
-                        Text("Erneut versuchen", color = Color(0xFFF1F5F9))
+                        Text("Erneut versuchen", color = NtText)
                     }
                 }
             }
@@ -473,21 +473,21 @@ private fun LocalEmergencySlateLoop(
             Spacer(Modifier.height(10.dp))
             Text(
                 text = stringResource(R.string.emergency_slate_title),
-                color = Color(0xFFF59E0B),
+                color = NtAccent,
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp
             )
             Spacer(Modifier.height(4.dp))
             Text(
                 text = stringResource(R.string.emergency_slate_subtitle),
-                color = Color(0xFFCBD5E1),
+                color = NtText2,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center
             )
             if (reason.isNotBlank()) {
                 Text(
                     text = reason,
-                    color = Color(0xFFFDE68A),
+                    color = NtWarnSoft,
                     fontSize = 11.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 4.dp)
@@ -496,7 +496,7 @@ private fun LocalEmergencySlateLoop(
             if (!errorNotice.isNullOrBlank()) {
                 Text(
                     text = errorNotice,
-                    color = Color(0xFFFCA5A5),
+                    color = NtDangerText,
                     fontSize = 11.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 4.dp)
@@ -506,13 +506,13 @@ private fun LocalEmergencySlateLoop(
             LinearProgressIndicator(
                 progress = { pulse },
                 modifier = Modifier.fillMaxWidth(0.55f),
-                color = Color(0xFFF59E0B),
-                trackColor = Color(0x33FFFFFF)
+                color = NtAccent,
+                trackColor = NtStrokeStrong
             )
             if (showRetryButton) {
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(onClick = onRetry) {
-                    Text("Manuell fortsetzen", color = Color(0xFFF1F5F9))
+                    Text("Manuell fortsetzen", color = NtText)
                 }
             }
         }

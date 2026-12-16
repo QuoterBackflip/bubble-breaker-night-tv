@@ -1,5 +1,14 @@
 package com.quoterbackflip.nighttv.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.draw.clip
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -12,6 +21,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -110,14 +121,6 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.util.UUID
 
-private val NightColors = darkColorScheme(
-    primary = Color(0xFFF59E0B),
-    onPrimary = Color(0xFF0B0F17),
-    background = Color(0xFF0B0F17),
-    surface = Color(0xFF131926),
-    onBackground = Color(0xFFF1F5F9),
-    onSurface = Color(0xFFF1F5F9)
-)
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -551,7 +554,7 @@ fun NightTvApp() {
                     Text(item.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     Text(
                         text = formatAttributionLine(item),
-                        color = Color(0xFFFBBF24),
+                        color = NtWarn,
                         fontSize = 12.sp
                     )
                 }
@@ -569,63 +572,86 @@ fun NightTvApp() {
         return
     }
 
-    MaterialTheme(colorScheme = NightColors) {
+    NightTheme {
+        val liveStatus by com.quoterbackflip.nighttv.live.LiveStreamEngine.status.collectAsState()
+        val reviewCount = catalog.count {
+            it.workflowArea == WorkflowArea.REVIEW || it.workflowArea == WorkflowArea.LIBRARY
+        }
+        // Meldungen verschwinden nach 8 s von selbst (bleiben aber bis dahin wie bisher sichtbar).
+        LaunchedEffect(statusMessage) {
+            if (statusMessage.isNotBlank()) { delay(8_000); statusMessage = "" }
+        }
+        val tabTitles = listOf("Entdecken", "Prüfen", "Sendung", "Quellen", "Live")
         Scaffold(
+            containerColor = NtInk,
             topBar = {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text(
-                                text = "Bubble Breaker · Night-TV",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 17.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (isOnline) "Online · Lokal geschützt" else "Offline-Modus",
-                                fontSize = 11.sp,
-                                color = if (isOnline) Color(0xFF34D399) else Color(0xFFFCA5A5)
-                            )
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0D121C))
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(NtBgElevated)
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    // Wortmarke
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(NtAccent)
+                    ) { Icon(Icons.Default.LiveTv, contentDescription = null, tint = NtInk, modifier = Modifier.size(22.dp)) }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("NIGHT·TV", fontFamily = NtDisplay, fontWeight = FontWeight.Bold, fontSize = 19.sp, letterSpacing = 1.sp, color = NtText)
+                        Text(tabTitles.getOrElse(selectedTab) { "" }, fontSize = 12.sp, color = NtMuted, maxLines = 1)
+                    }
+                    when {
+                        liveStatus.isActive -> NtPill("LIVE", NtLive)
+                        isOnline -> NtPill("ONLINE", NtSuccess)
+                        else -> NtPill("OFFLINE", NtDangerText)
+                    }
+                }
             },
             bottomBar = {
-                NavigationBar(containerColor = Color(0xFF0D121C)) {
-                    val reviewCount = catalog.count {
-                        it.workflowArea == WorkflowArea.REVIEW || it.workflowArea == WorkflowArea.LIBRARY
+                NavigationBar(containerColor = NtBgElevated, tonalElevation = 0.dp) {
+                    val itemColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = NtInk,
+                        selectedTextColor = NtAccent,
+                        indicatorColor = NtAccent,
+                        unselectedIconColor = NtMuted,
+                        unselectedTextColor = NtMuted
+                    )
+                    @Composable
+                    fun navIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, badge: Int, live: Boolean = false) {
+                        BadgedBox(badge = {
+                            when {
+                                live -> Badge(containerColor = NtLive) { }
+                                badge > 0 -> Badge(containerColor = NtWarn, contentColor = NtInk) { Text(if (badge > 99) "99+" else badge.toString(), fontSize = 10.sp) }
+                            }
+                        }) { Icon(icon, contentDescription = null) }
                     }
                     NavigationBarItem(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        icon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        label = { Text("Suche", maxLines = 1) }
+                        selected = selectedTab == 0, onClick = { selectedTab = 0 }, colors = itemColors,
+                        icon = { navIcon(Icons.Default.Search, 0) },
+                        label = { Text("Suche", maxLines = 1, fontSize = 11.sp) }
                     )
                     NavigationBarItem(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        icon = { Icon(Icons.Default.VerifiedUser, contentDescription = null) },
-                        label = { Text("Prüfen ($reviewCount)", maxLines = 1) }
+                        selected = selectedTab == 1, onClick = { selectedTab = 1 }, colors = itemColors,
+                        icon = { navIcon(Icons.Default.VerifiedUser, reviewCount) },
+                        label = { Text("Prüfen", maxLines = 1, fontSize = 11.sp) }
                     )
                     NavigationBarItem(
-                        selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
-                        icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
-                        label = { Text("Sendung (${sendPlaylist.size})", maxLines = 1) }
+                        selected = selectedTab == 2, onClick = { selectedTab = 2 }, colors = itemColors,
+                        icon = { navIcon(Icons.Default.PlayArrow, 0) },
+                        label = { Text("Sendung ${sendPlaylist.size}", maxLines = 1, fontSize = 11.sp) }
                     )
                     NavigationBarItem(
-                        selected = selectedTab == 3,
-                        onClick = { selectedTab = 3 },
-                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                        label = { Text("Quellen", maxLines = 1) }
+                        selected = selectedTab == 3, onClick = { selectedTab = 3 }, colors = itemColors,
+                        icon = { navIcon(Icons.Default.Settings, 0) },
+                        label = { Text("Quellen", maxLines = 1, fontSize = 11.sp) }
                     )
                     NavigationBarItem(
-                        selected = selectedTab == 4,
-                        onClick = { selectedTab = 4 },
-                        icon = { Icon(Icons.Default.LiveTv, contentDescription = null) },
-                        label = { Text("Live", maxLines = 1) }
+                        selected = selectedTab == 4, onClick = { selectedTab = 4 }, colors = itemColors,
+                        icon = { navIcon(Icons.Default.LiveTv, 0, live = liveStatus.isActive) },
+                        label = { Text("Live", maxLines = 1, fontSize = 11.sp) }
                     )
                 }
             }
@@ -633,16 +659,28 @@ fun NightTvApp() {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(NtInk)
                     .padding(innerPadding)
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
-                if (statusMessage.isNotBlank()) {
-                    Text(
-                        text = statusMessage,
-                        color = Color(0xFFFBBF24),
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
+                AnimatedVisibility(visible = statusMessage.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(NtSurfaceHi)
+                            .border(1.dp, NtStroke, RoundedCornerShape(14.dp))
+                            .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                    ) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(NtAccent))
+                        Spacer(Modifier.width(10.dp))
+                        Text(statusMessage, color = NtText2, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { statusMessage = "" }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Meldung schließen", tint = NtMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
 
                 when (selectedTab) {
@@ -907,7 +945,7 @@ private fun DiscoveryMobileTab(
                 Button(
                     onClick = onSurprise,
                     enabled = !isSearching,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
+                    colors = ButtonDefaults.buttonColors(containerColor = NtAccent),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -940,7 +978,7 @@ private fun DiscoveryMobileTab(
                 Text(
                     text = "Prüfe Quelle $progress von $total…",
                     fontSize = 11.sp,
-                    color = Color(0xFF94A3B8),
+                    color = NtMuted,
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
@@ -951,7 +989,7 @@ private fun DiscoveryMobileTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Aktive Quellen", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                Text("Aktive Quellen", fontSize = 11.sp, color = NtMuted)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
                         selected = activeProviders.isNotEmpty() && activeProviders.all { it.isCcRestreamFocused },
@@ -979,7 +1017,7 @@ private fun DiscoveryMobileTab(
             }
 
             Spacer(Modifier.height(4.dp))
-            Text("Lizenz-Filter", fontSize = 11.sp, color = Color(0xFF94A3B8))
+            Text("Lizenz-Filter", fontSize = 11.sp, color = NtMuted)
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -998,13 +1036,13 @@ private fun DiscoveryMobileTab(
         if (failedOutcomes.isNotEmpty()) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF2B1F12)),
-                    border = BorderStroke(1.dp, Color(0xFFF59E0B))
+                    colors = CardDefaults.cardColors(containerColor = NtWarnSurface),
+                    border = BorderStroke(1.dp, NtAccent)
                 ) {
                     Column(Modifier.padding(12.dp)) {
                         Text("Nicht erreichbare Quellen", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         failedOutcomes.forEach {
-                            Text("• ${it.message}", fontSize = 12.sp, color = Color(0xFFFDE68A))
+                            Text("• ${it.message}", fontSize = 12.sp, color = NtWarnSoft)
                         }
                     }
                 }
@@ -1013,8 +1051,8 @@ private fun DiscoveryMobileTab(
 
         items(visibleHits, key = { it.externalKey }) { hit ->
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                colors = CardDefaults.cardColors(containerColor = NtSurface),
+                border = BorderStroke(1.dp, NtStroke),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(14.dp)) {
@@ -1023,7 +1061,7 @@ private fun DiscoveryMobileTab(
                     Text(
                         text = "${hit.sourceLabel} · ${hit.durationSeconds / 60} Min.",
                         fontSize = 12.sp,
-                        color = Color(0xFF94A3B8)
+                        color = NtMuted
                     )
                     Text(
                         text = when {
@@ -1033,16 +1071,16 @@ private fun DiscoveryMobileTab(
                         },
                         fontSize = 12.sp,
                         color = when {
-                            hit.discoveryOnly -> Color(0xFFFCA5A5)
-                            hit.hasClearLicenseSignal -> Color(0xFF34D399)
-                            else -> Color(0xFFFBBF24)
+                            hit.discoveryOnly -> NtDangerText
+                            hit.hasClearLicenseSignal -> NtSuccess
+                            else -> NtWarn
                         }
                     )
                     if (hit.safeStreamWarning.isNotBlank()) {
                         Text(
                             text = hit.safeStreamWarning,
                             fontSize = 12.sp,
-                            color = Color(0xFFFDE68A),
+                            color = NtWarnSoft,
                             modifier = Modifier.padding(top = 4.dp)
                         )
                     }
@@ -1122,14 +1160,14 @@ private fun ReviewMobileTab(
             Text(
                 text = "Wischen: rechts = Nächster · links = Ablehnen (Freigabe nur über Bestätigung).",
                 fontSize = 11.sp,
-                color = Color(0xFF94A3B8)
+                color = NtMuted
             )
             Spacer(Modifier.height(4.dp))
             val waiting = items.count { it.status != ApprovalStatus.APPROVED }
             Button(
                 onClick = onStartQuickReview,
                 enabled = waiting > 0,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC8FA72), contentColor = Color(0xFF0D121C)),
+                colors = ButtonDefaults.buttonColors(containerColor = NtAccent, contentColor = NtInk),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) { Text("Schnellprüfung starten ($waiting)", fontWeight = FontWeight.Bold) }
             Spacer(Modifier.height(4.dp))
@@ -1148,7 +1186,7 @@ private fun ReviewMobileTab(
             item {
                 Text(
                     text = "Keine passenden Prüfkandidaten. Übernimm Videos aus „Suche“.",
-                    color = Color(0xFF94A3B8),
+                    color = NtMuted,
                     fontSize = 14.sp,
                     modifier = Modifier.padding(top = 12.dp)
                 )
@@ -1186,10 +1224,10 @@ private fun ReviewMobileTab(
             }
 
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
+                colors = CardDefaults.cardColors(containerColor = NtSurface),
                 border = BorderStroke(
                     1.dp,
-                    if (item.status == ApprovalStatus.APPROVED) Color(0x5510B981) else Color(0x22FFFFFF)
+                    if (item.status == ApprovalStatus.APPROVED) Color(0x5510B981) else NtStroke
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1226,17 +1264,17 @@ private fun ReviewMobileTab(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(item.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                             if (item.wishBy.isNotBlank()) {
-                                Text("★ Zuschauerwunsch von ${item.wishBy} – nach Freigabe sofort in der Sendeliste", fontSize = 12.sp, color = Color(0xFFC8FA72))
+                                Text("★ Zuschauerwunsch von ${item.wishBy} – nach Freigabe sofort in der Sendeliste", fontSize = 12.sp, color = NtAccent)
                             }
                             Text(
                                 text = "Thema: ${com.quoterbackflip.nighttv.live.ProgramPlanner.normalizeTopic(item.genre)} · ${item.source} · ${item.durationSeconds / 60} Min. · " +
                                     if (item.status == ApprovalStatus.APPROVED) "Freigegeben" else "Gesperrt",
                                 fontSize = 12.sp,
-                                color = if (item.status == ApprovalStatus.APPROVED) Color(0xFF34D399) else Color(0xFFFBBF24)
+                                color = if (item.status == ApprovalStatus.APPROVED) NtSuccess else NtWarn
                             )
                         }
                         if (item.status == ApprovalStatus.APPROVED) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = "Freigegeben", tint = Color(0xFF10B981))
+                            Icon(Icons.Default.CheckCircle, contentDescription = "Freigegeben", tint = NtSuccess)
                         }
                     }
 
@@ -1252,7 +1290,7 @@ private fun ReviewMobileTab(
                             if (item.status == ApprovalStatus.APPROVED) {
                                 Button(
                                     onClick = { onAddToSendList(item) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                    colors = ButtonDefaults.buttonColors(containerColor = NtSuccess),
                                     modifier = Modifier.heightIn(min = 44.dp)
                                 ) {
                                     Text("Zur Sendeliste", maxLines = 1)
@@ -1275,7 +1313,7 @@ private fun ReviewMobileTab(
                             Text(
                                 text = item.safeStreamNote,
                                 fontSize = 12.sp,
-                                color = Color(0xFFFDE68A),
+                                color = NtWarnSoft,
                                 modifier = Modifier.padding(top = 6.dp)
                             )
                         }
@@ -1303,7 +1341,7 @@ private fun ReviewMobileTab(
                         if (activePreviewId == item.id) {
                             Spacer(Modifier.height(8.dp))
                             if (item.directSources.size > 1) {
-                                Text("Streamqualität (<= 5 Mbit/s)", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                                Text("Streamqualität (<= 5 Mbit/s)", fontSize = 11.sp, color = NtMuted)
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     items(item.directSources) { src ->
                                         FilterChip(
@@ -1345,7 +1383,7 @@ private fun ReviewMobileTab(
                             )
                         }
 
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = Color(0x22FFFFFF))
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = NtStroke)
 
                         if (templateMatch != null) {
                             OutlinedButton(
@@ -1364,7 +1402,7 @@ private fun ReviewMobileTab(
                             }
                         }
 
-                        Text("Videoart", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                        Text("Videoart", fontSize = 11.sp, color = NtMuted)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(VideoTypeOption.entries) { vt ->
                                 FilterChip(
@@ -1476,7 +1514,7 @@ private fun ReviewMobileTab(
                             Spacer(Modifier.height(8.dp))
                             Button(
                                 onClick = { onAddToSendList(item) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                colors = ButtonDefaults.buttonColors(containerColor = NtSuccess),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             ) {
                                 Text("Zur Sendeliste hinzufügen", maxLines = 1)
@@ -1519,8 +1557,8 @@ private fun BroadcastMobileTab(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
         if (playlist.isEmpty()) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                colors = CardDefaults.cardColors(containerColor = NtSurface),
+                border = BorderStroke(1.dp, NtStroke),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(16.dp)) {
@@ -1528,7 +1566,7 @@ private fun BroadcastMobileTab(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = "Prüfe Videos im Tab „Prüfen“ manuell für Twitch & Kick und füge sie ausdrücklich zur Sendeliste hinzu.",
-                        color = Color(0xFF94A3B8),
+                        color = NtMuted,
                         fontSize = 13.sp
                     )
                 }
@@ -1581,7 +1619,7 @@ private fun BroadcastMobileTab(
                     FilterChip(selected = listSort == key, onClick = { listSort = key }, label = { Text(label, maxLines = 1) })
                 }
             }
-            Text("${shown.size} von ${playlist.size} · Vorschau-Player pausiert, eine Live-Sendung läuft weiter.", fontSize = 11.sp, color = Color(0xFF94A3B8))
+            Text("${shown.size} von ${playlist.size} · Vorschau-Player pausiert, eine Live-Sendung läuft weiter.", fontSize = 11.sp, color = NtMuted)
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth().weight(1f)
@@ -1653,7 +1691,7 @@ private fun BroadcastMobileTab(
                     Text(
                         text = "${activeItem.source} · Clip ${safeIndex + 1} von ${playlist.size} · Kein automatischer Twitch-/Kick-Start",
                         fontSize = 12.sp,
-                        color = Color(0xFF94A3B8)
+                        color = NtMuted
                     )
                 }
 
@@ -1696,7 +1734,7 @@ private fun BroadcastMobileTab(
                     }
                     Button(
                         onClick = onEnterCleanFeed,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
+                        colors = ButtonDefaults.buttonColors(containerColor = NtAccent),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -1712,7 +1750,7 @@ private fun BroadcastMobileTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Titel-/Lizenz-Bauchbinde im Vollbild", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                    Text("Titel-/Lizenz-Bauchbinde im Vollbild", fontSize = 12.sp, color = NtText2)
                     Switch(checked = showLowerThirdOverlay, onCheckedChange = { onToggleLowerThird() })
                 }
 
@@ -1721,13 +1759,13 @@ private fun BroadcastMobileTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Themen-Bumper zwischen Videos (6s)", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                    Text("Themen-Bumper zwischen Videos (6s)", fontSize = 12.sp, color = NtText2)
                     Switch(checked = bumperEnabled, onCheckedChange = { onToggleBumper() })
                 }
                 }
             }
             item(key = "__listhead") {
-                Text("Sendeliste · ${playlist.size} Videos", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Color(0xFFCBD5E1))
+                Text("Sendeliste · ${playlist.size} Videos", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = NtText2)
             }
             items(playlist, key = { it.id }) { item ->
                 SendListRow(item, isPlaying = item.id == activeItem.id, onSelect = { onSelectIndex(playlist.indexOf(item)) }, onRemove = { onRemoveFromSendList(item) })
@@ -1741,8 +1779,8 @@ private fun SendListRow(item: MediaItem, isPlaying: Boolean, onSelect: () -> Uni
     val context = LocalContext.current
     val score = remember(item.id) { com.quoterbackflip.nighttv.live.ViewerStore(context).itemScores()[item.id] ?: 0 }
     Card(
-        colors = CardDefaults.cardColors(containerColor = if (isPlaying) Color(0xFF1B2438) else Color(0xFF131926)),
-        border = BorderStroke(1.dp, if (isPlaying) Color(0xFFF59E0B) else Color(0x22FFFFFF)),
+        colors = CardDefaults.cardColors(containerColor = if (isPlaying) NtSurfaceHi else NtSurface),
+        border = BorderStroke(1.dp, if (isPlaying) NtAccent else NtStroke),
         modifier = Modifier.fillMaxWidth().clickable { onSelect() }
     ) {
         Row(
@@ -1755,13 +1793,13 @@ private fun SendListRow(item: MediaItem, isPlaying: Boolean, onSelect: () -> Uni
                 Text(
                     "${com.quoterbackflip.nighttv.live.ProgramPlanner.normalizeTopic(item.genre)} · ${item.source} · ${item.durationSeconds / 60} Min." +
                         if (score != 0) " · Chat ${if (score > 0) "+" else ""}$score" else "",
-                    fontSize = 11.sp, color = Color(0xFF94A3B8)
+                    fontSize = 11.sp, color = NtMuted
                 )
                 if (com.quoterbackflip.nighttv.data.ApprovalRules.isAutoApproved(item)) {
-                    Text("Automatisch freigegeben (nur Kick, nicht angesehen)", fontSize = 11.sp, color = Color(0xFFFBBF24))
+                    Text("Automatisch freigegeben (nur Kick, nicht angesehen)", fontSize = 11.sp, color = NtWarn)
                 }
                 if (score <= com.quoterbackflip.nighttv.live.ViewerStore.FLOP_HINT_SCORE) {
-                    Text("Der Chat mag das nicht – rausnehmen?", fontSize = 11.sp, color = Color(0xFFFCA5A5))
+                    Text("Der Chat mag das nicht – rausnehmen?", fontSize = 11.sp, color = NtDangerText)
                 }
             }
             OutlinedButton(onClick = onRemove, modifier = Modifier.heightIn(min = 40.dp)) {
@@ -1786,7 +1824,7 @@ private fun BubbleBumperOverlay(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = "BUBBLE BREAKER · NIGHT-TV",
-                color = Color(0xFFF59E0B),
+                color = NtAccent,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp
             )
@@ -1820,8 +1858,8 @@ private fun SourcesStatusMobileTab(
     ) {
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                colors = CardDefaults.cardColors(containerColor = NtSurface),
+                border = BorderStroke(1.dp, NtStroke),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(14.dp)) {
@@ -1830,10 +1868,10 @@ private fun SourcesStatusMobileTab(
                     Text(
                         text = "Netzwerk: ${if (isOnline) "Verbunden" else "Offline"}",
                         fontSize = 13.sp,
-                        color = if (isOnline) Color(0xFF34D399) else Color(0xFFFCA5A5)
+                        color = if (isOnline) NtSuccess else NtDangerText
                     )
-                    Text("App-Speicher: $storagePath", fontSize = 11.sp, color = Color(0xFF94A3B8))
-                    Text("Ereignislog (max. 1 MB): $logLines Einträge · ${logBytes / 1024} KB", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                    Text("App-Speicher: $storagePath", fontSize = 11.sp, color = NtMuted)
+                    Text("Ereignislog (max. 1 MB): $logLines Einträge · ${logBytes / 1024} KB", fontSize = 11.sp, color = NtMuted)
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = "Kandidaten: ${catalog.count { it.workflowArea == WorkflowArea.REVIEW }} · " +
@@ -1841,7 +1879,7 @@ private fun SourcesStatusMobileTab(
                             "Sendeliste: ${catalog.count { it.workflowArea == WorkflowArea.SEND_LIST }} · " +
                             "Ausgeschlossen: $rejectedCount",
                         fontSize = 12.sp,
-                        color = Color(0xFFE2E8F0)
+                        color = NtText
                     )
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1868,8 +1906,8 @@ private fun SourcesStatusMobileTab(
 
         items(ProviderId.entries) { p ->
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF131926)),
-                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                colors = CardDefaults.cardColors(containerColor = NtSurface),
+                border = BorderStroke(1.dp, NtStroke),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(12.dp)) {
@@ -1881,7 +1919,7 @@ private fun SourcesStatusMobileTab(
                             "Aktiver Adapter · Übernahme nur als gesperrter Prüfkandidat"
                         },
                         fontSize = 12.sp,
-                        color = if (p.discoveryOnly) Color(0xFFFCA5A5) else Color(0xFF94A3B8)
+                        color = if (p.discoveryOnly) NtDangerText else NtMuted
                     )
                 }
             }
@@ -1899,7 +1937,7 @@ private fun CheckLine(label: String, checked: Boolean, onChange: (Boolean) -> Un
             .clickable { onChange(!checked) }
     ) {
         Checkbox(checked = checked, onCheckedChange = onChange)
-        Text(text = label, fontSize = 13.sp, color = Color(0xFFE2E8F0))
+        Text(text = label, fontSize = 13.sp, color = NtText)
     }
 }
 
