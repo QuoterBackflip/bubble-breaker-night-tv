@@ -5,6 +5,9 @@ plugins {
 }
 
 android {
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
     namespace = "com.quoterbackflip.nighttv"
     compileSdk = 36
     buildToolsVersion = "35.0.0"
@@ -78,4 +81,20 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    // Bildschirmfotos der Oberfläche ohne Gerät (nur mit -Pscreenshots, siehe unten)
+    testImplementation("org.robolectric:robolectric:4.13")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.26.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.26.0")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+// Screenshot-Tests laufen nur auf Wunsch: ./gradlew testDebugUnitTest -Pscreenshots
+tasks.withType<Test>().configureEach {
+    if (project.hasProperty("screenshots")) {
+        systemProperty("roborazzi.test.record", "true")
+        filter { includeTestsMatching("*ScreenshotTest*") }
+    } else {
+        exclude("**/ScreenshotTest*")
+    }
 }
