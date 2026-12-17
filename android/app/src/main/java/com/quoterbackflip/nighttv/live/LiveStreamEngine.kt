@@ -225,7 +225,10 @@ object LiveStreamEngine {
             val checkers = ready.indices.map { index -> checkerFor(index, token) }.toTypedArray()
             val multi = MultiStream(context.applicationContext, checkers, null, null, null, videoSource, audioSource)
             stream = multi
-            val videoOk = multi.prepareVideo(LivePolicy.WIDTH, LivePolicy.HEIGHT, LivePolicy.clampVideoKbps(settings.videoKbps) * 1000, LivePolicy.FPS, 2)
+            targetKbps = LivePolicy.clampVideoKbps(settings.videoKbps)
+            currentKbps = targetKbps
+            lastBitrateChangeAt = 0L; calmSince = System.currentTimeMillis()
+            val videoOk = multi.prepareVideo(LivePolicy.WIDTH, LivePolicy.HEIGHT, targetKbps * 1000, LivePolicy.FPS, 2)
             val audioOk = multi.prepareAudio(LivePolicy.AUDIO_SAMPLE_RATE, true, LivePolicy.AUDIO_KBPS * 1000)
             check(videoOk && audioOk) { "Der Video- oder Audio-Encoder dieses Geräts unterstützt 720p/AAC nicht." }
             multi.getGlInterface().setForceRender(true, LivePolicy.FPS)
@@ -686,7 +689,7 @@ object LiveStreamEngine {
                 lastHealthLogAt = now
                 appContext?.let { ctx ->
                     val dests = _status.value.destinations.joinToString(" · ") { "${it.id.label}: ${it.state}" }
-                    appendLog("Zustand: ${LiveCrashWatch.deviceLine(ctx)} · $dests")
+                    appendLog("Zustand: ${LiveCrashWatch.deviceLine(ctx)} · Bitrate $currentKbps/$targetKbps kbit/s · $dests")
                 }
             }
             rating?.let { if (now >= it.endsAt) { finishRating(); dirty = true } }
@@ -855,6 +858,38 @@ object LiveStreamEngine {
      * Jetzt: Puffer > ~12 s wird verworfen; passiert das dreimal in 2 Minuten, wird das Ziel neu verbunden.
      */
     private val overflowTimes = mutableMapOf<Int, MutableList<Long>>()
+    /**
+     * Automatische Bitrate: Twitch und Kick teilen sich einen Encoder und damit den Upload.
+     * Staut sich bei einem Ziel der Puffer, ist der Upload zu knapp → Bitrate senken, statt nur
+     * den Puffer wegzuwerfen (das ließ den Stream hängen). Läuft es eine Weile ruhig → langsam wieder hoch.
+     */
+    private var targetKbps = 0
+    private var currentKbps = 0
+    private var lastBitrateChangeAt = 0L
+    private var calmSince = 0L
+    private fun setBitrate(kbps: Int, reason: String) {
+        val multi = stream ?: return
+        val next = kbps.coerceIn(ADAPTIVE_MIN_KBPS, targetKbps)
+        if (next == currentKbps) return
+        runCatching { multi.setVideoBitrateOnFly(next * 1000) }.onSuccess {
+            appendLog("Bitrate ${if (next < currentKbps) "gesenkt" else "erhöht"}: $currentKbps → $next kbit/s ($reason)")
+            currentKbps = next
+            lastBitrateChangeAt = System.currentTimeMillis()
+        }
+    }
+    private fun adaptBitrate(now: Long, maxItems: Int) {
+        if (targetKbps <= 0) return
+        // ~30 Bilder + ~43 Tonpakete pro Sekunde → 150 Pakete ≈ 2 s Stau
+        if (maxItems >= CONGESTION_PACKETS) {
+            calmSince = now
+            if (now - lastBitrateChangeAt >= 8_000) setBitrate((currentKbps * 0.7).toInt(), "Upload zu knapp, $maxItems Pakete im Stau")
+        } else if (maxItems > CALM_PACKETS) {
+            calmSince = now
+        } else if (currentKbps < targetKbps && now - calmSince >= 90_000 && now - lastBitrateChangeAt >= 90_000) {
+            setBitrate(currentKbps + maxOf(150, targetKbps / 10), "Verbindung stabil")
+            calmSince = now
+        }
+    }
     /** Netz-Ereignisse mitschreiben: Wann war das Netz weg, wann wieder da, und mit welchem Signal. */
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private fun watchNetwork(context: Context) {
@@ -880,12 +915,19 @@ object LiveStreamEngine {
 
     private fun guardSendBuffers(now: Long) {
         val multi = stream ?: return
+        var maxItems = 0
         destinations.indices.forEach { index ->
             if (index in paused) return@forEach
             val client = runCatching { multi.getStreamClient(MultiType.RTMP, index) }.getOrNull() ?: return@forEach
             val items = runCatching { client.getItemsInCache() }.getOrDefault(0)
+            if (index in connected) maxItems = maxOf(maxItems, items)
             if (items < MAX_BUFFERED_PACKETS) return@forEach
             runCatching { client.clearCache() }
+            // Nach dem Verwerfen sofort ein Vollbild senden, sonst zeigen Zuschauer bis zum nächsten
+            // Schlüsselbild nur Standbild/Artefakte.
+            runCatching { multi.requestKeyframe() }
+            calmSince = now
+            setBitrate((currentKbps * 0.6).toInt(), "Puffer übergelaufen")
             val label = destinations[index].id.label
             val times = overflowTimes.getOrPut(index) { mutableListOf() }
             times += now
@@ -898,6 +940,7 @@ object LiveStreamEngine {
                 scheduleReconnect(index, "Verbindung hängt dauerhaft")
             }
         }
+        adaptBitrate(now, maxItems)
     }
 
     private fun watchConnections(now: Long) {
@@ -1024,5 +1067,8 @@ object LiveStreamEngine {
     private const val TOPIC_VOTE_MS = 10 * 60_000L
     /** ~12 s bei 30 Bildern + Ton pro Sekunde */
     private const val MAX_BUFFERED_PACKETS = 900
+    private const val CONGESTION_PACKETS = 150
+    private const val CALM_PACKETS = 40
+    private const val ADAPTIVE_MIN_KBPS = 600
     private const val WISH_COOLDOWN_MS = 10 * 60_000L
 }
