@@ -814,6 +814,7 @@ fun NightTvApp() {
 
                     2 -> SendListManagerTab(
                         playlist = sendPlaylist,
+                        currentId = liveStatus.currentId,
                         onRemove = { item ->
                             persistCatalog(
                                 catalog.map {

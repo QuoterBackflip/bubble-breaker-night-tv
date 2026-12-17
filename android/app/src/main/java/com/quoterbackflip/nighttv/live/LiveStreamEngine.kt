@@ -44,6 +44,8 @@ data class LiveStatus(
     val phase: LivePhase = LivePhase.IDLE,
     val destinations: List<LiveDestinationStatus> = emptyList(),
     val currentTitle: String = "",
+    /** ID des gerade gesendeten Videos (für die Markierung in der Sendeliste). */
+    val currentId: String = "",
     val startedAtMs: Long = 0L,
     val clipsPlayed: Int = 0,
     val message: String = "",
@@ -392,7 +394,7 @@ object LiveStreamEngine {
         val withBumper = bumperEnabled && lastTopic.isNotBlank() && !ProgramPlanner.sameTopic(lastTopic, topic)
         val previousTopic = lastTopic
         lastTopic = topic
-        _status.value = _status.value.copy(currentTitle = chosen.title)
+        _status.value = _status.value.copy(currentTitle = chosen.title, currentId = chosen.id)
         appendLog("Sende: ${chosen.title} [$topic ${playedInBlock.size}/${ProgramPlanner.BLOCK_SIZE}]")
 
         exo.setMediaItem(ExoMediaItem.fromUri(url))
@@ -856,6 +858,7 @@ object LiveStreamEngine {
             phase = phase,
             destinations = _status.value.destinations.map { it.copy(state = "beendet") },
             currentTitle = "",
+            currentId = "",
             pollLine = "",
             message = LivePolicy.redact(message, secrets),
             log = log

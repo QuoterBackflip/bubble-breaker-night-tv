@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -145,7 +146,7 @@ fun VideoThumbnail(item: MediaItem, modifier: Modifier = Modifier) {
  * Antippen öffnet eine kurze Vorschau. Gesendet wird ausschließlich über den Live-Tab.
  */
 @Composable
-fun SendListManagerTab(playlist: List<MediaItem>, onRemove: (MediaItem) -> Unit) {
+fun SendListManagerTab(playlist: List<MediaItem>, onRemove: (MediaItem) -> Unit, currentId: String = "") {
     val context = LocalContext.current
     var topicFilter by remember { mutableStateOf<String?>(null) }
     var search by remember { mutableStateOf("") }
@@ -193,12 +194,30 @@ fun SendListManagerTab(playlist: List<MediaItem>, onRemove: (MediaItem) -> Unit)
                 FilterChip(selected = sort == key, onClick = { sort = key }, label = { Text(label, maxLines = 1) })
             }
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
+        // Das gerade gesendete Video beim Öffnen und bei jedem Clipwechsel in die Mitte der Liste holen.
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        val currentIndex = shown.indexOfFirst { it.id == currentId }
+        LaunchedEffect(currentId, currentIndex) {
+            if (currentIndex >= 0) {
+                listState.scrollToItem(currentIndex)
+                val info = listState.layoutInfo
+                val itemSize = info.visibleItemsInfo.firstOrNull { it.index == currentIndex }?.size ?: 0
+                val viewport = info.viewportEndOffset - info.viewportStartOffset
+                val shift = (viewport - itemSize) / 2
+                if (currentIndex > 0 && shift > 0) listState.scrollBy(-shift.toFloat())
+            }
+        }
+        LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
             items(shown, key = { it.id }) { item ->
                 val score = scores[item.id] ?: 0
+                val isCurrent = item.id == currentId && currentId.isNotEmpty()
                 Card(
                     colors = CardDefaults.cardColors(containerColor = NtSurface),
-                    border = BorderStroke(1.dp, if (score <= ViewerStore.FLOP_HINT_SCORE) NtLive.copy(alpha = 0.5f) else NtStroke),
+                    border = when {
+                        isCurrent -> BorderStroke(3.dp, NtAccent)
+                        score <= ViewerStore.FLOP_HINT_SCORE -> BorderStroke(1.dp, NtLive.copy(alpha = 0.5f))
+                        else -> BorderStroke(1.dp, NtStroke)
+                    },
                     modifier = Modifier.fillMaxWidth().clickable { preview = item }
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(10.dp)) {
@@ -208,6 +227,7 @@ fun SendListManagerTab(playlist: List<MediaItem>, onRemove: (MediaItem) -> Unit)
                             Text(item.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text("${ProgramPlanner.normalizeTopic(item.genre)} · ${item.source}", fontSize = 11.sp, color = NtMuted, maxLines = 1)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (isCurrent) NtPill("LÄUFT GERADE", NtAccent, dot = true)
                                 if (score != 0) NtPill(if (score > 0) "+$score" else "$score", if (score > 0) NtSuccess else NtDangerText, dot = false)
                                 if (ApprovalRules.isAutoApproved(item)) NtPill("AUTO · KICK", NtWarn, dot = false)
                             }
