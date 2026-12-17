@@ -97,6 +97,21 @@ object LiveCrashWatch {
         val temp = (battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10.0
         val rt = Runtime.getRuntime()
         val usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024)
-        "Akku ${if (level >= 0) level * 100 / scale else -1}% · ${if (plugged) "lädt" else "ohne Kabel"} · ${"%.1f".format(Locale.GERMANY, temp)} °C · App-Speicher $usedMb MB"
+        "Akku ${if (level >= 0) level * 100 / scale else -1}% · ${if (plugged) "lädt" else "ohne Kabel"} · ${"%.1f".format(Locale.GERMANY, temp)} °C · App-Speicher $usedMb MB · ${networkLine(context)}"
     }.getOrDefault("Gerätezustand nicht lesbar")
+
+    /** Netzart, WLAN-Signal (dBm) und geschätzter Upload laut Android. */
+    fun networkLine(context: Context): String = runCatching {
+        val cm = context.applicationContext.getSystemService(android.net.ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching "Netz: keins"
+        val type = when {
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "WLAN"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobil"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "LAN"
+            else -> "anderes Netz"
+        }
+        val signal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) caps.signalStrength.takeIf { it != Int.MIN_VALUE && it != 0 } else null
+        val up = caps.linkUpstreamBandwidthKbps
+        "Netz: $type" + (signal?.let { " $it dBm" } ?: "") + " · Upload ca. ${up / 1000} Mbit/s"
+    }.getOrDefault("Netz: unbekannt")
 }

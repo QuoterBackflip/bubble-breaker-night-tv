@@ -200,6 +200,7 @@ object LiveStreamEngine {
         logFile = java.io.File(context.applicationContext.filesDir, "live-log.txt")
         reconnectAttempts.clear(); reconnectPending.clear(); paused.clear()
         lastAttemptAt.clear(); silentAttempts.clear(); overflowTimes.clear()
+        watchNetwork(context.applicationContext)
         LiveCrashWatch.install(context)
         LiveCrashWatch.markLiveActive(context, true)
         lastHealthLogAt = 0L
@@ -764,6 +765,29 @@ object LiveStreamEngine {
      * Jetzt: Puffer > ~12 s wird verworfen; passiert das dreimal in 2 Minuten, wird das Ziel neu verbunden.
      */
     private val overflowTimes = mutableMapOf<Int, MutableList<Long>>()
+    /** Netz-Ereignisse mitschreiben: Wann war das Netz weg, wann wieder da, und mit welchem Signal. */
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    private fun watchNetwork(context: Context) {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        networkCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: android.net.Network) {
+                main.post { if (_status.value.isActive) appendLog("NETZ WEG – Verbindung zum Internet verloren") }
+            }
+            override fun onAvailable(network: android.net.Network) {
+                main.post { if (_status.value.isActive) appendLog("Netz wieder da · ${LiveCrashWatch.networkLine(context)}") }
+            }
+        }
+        runCatching { cm.registerDefaultNetworkCallback(callback) }.onSuccess { networkCallback = callback }
+    }
+
+    private fun stopWatchingNetwork() {
+        val context = appContext ?: return
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        networkCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        networkCallback = null
+    }
+
     private fun guardSendBuffers(now: Long) {
         val multi = stream ?: return
         destinations.indices.forEach { index ->
@@ -776,7 +800,7 @@ object LiveStreamEngine {
             val times = overflowTimes.getOrPut(index) { mutableListOf() }
             times += now
             times.removeAll { now - it > 120_000 }
-            appendLog("$label: Sendepuffer übergelaufen ($items Pakete) – Verbindung stockt, Puffer geleert")
+            appendLog("$label: Sendepuffer übergelaufen ($items Pakete) – Verbindung stockt, Puffer geleert · ${appContext?.let { LiveCrashWatch.networkLine(it) } ?: ""}")
             if (times.size >= 3) {
                 times.clear()
                 connected -= index
@@ -883,6 +907,7 @@ object LiveStreamEngine {
         appContext?.let { LiveStreamService.stop(it) }
         persistLog(stamp(LivePolicy.redact(message, secrets)))
         appContext?.let { LiveCrashWatch.markLiveActive(it, false) }
+        stopWatchingNetwork()
         reconnectPending.clear()
         val log = (_status.value.log + stamp(LivePolicy.redact(message, secrets))).takeLast(40)
         _status.value = _status.value.copy(
