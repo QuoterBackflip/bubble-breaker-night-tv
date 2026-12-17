@@ -277,7 +277,7 @@ fun LiveMobileTab(
                                 value = urlInputs[destination.id].orEmpty(),
                                 onValueChange = { urlInputs = urlInputs + (destination.id to it) },
                                 label = { Text("Server-Adresse") },
-                                placeholder = { Text(if (destination.id == LiveDestinationId.KICK) "rtmps://….live-video.net/app" else "rtmp://live.twitch.tv/app") },
+                                placeholder = { Text(if (destination.id == LiveDestinationId.KICK) "rtmps://….live-video.net/app" else LivePolicy.TWITCH_INGEST) },
                                 singleLine = true,
                                 enabled = !active,
                                 textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),

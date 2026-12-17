@@ -4,7 +4,7 @@ import java.net.URI
 
 /** Ziele für die Live-Sendung. Server-Adresse und Streamschlüssel kommen aus den Plattform-Dashboards. */
 enum class LiveDestinationId(val label: String, val defaultIngestUrl: String) {
-    TWITCH("Twitch", "rtmp://live.twitch.tv/app"),
+    TWITCH("Twitch", LivePolicy.TWITCH_INGEST),
     KICK("Kick", "rtmps://fa723fc1b171.global-contribute.live-video.net:443/app")
 }
 
@@ -44,6 +44,7 @@ object LivePolicy {
     const val BUMPER_MS = 6_000L
     const val TITLE_MS = 10_000L
     const val MAX_FAILURES_IN_ROW = 3
+    const val TWITCH_INGEST = "rtmps://ingest.global-contribute.live-video.net:443/app"
 
     private val keyPattern = Regex("^[A-Za-z0-9_\\-.?=&]{8,256}$")
 
@@ -59,6 +60,10 @@ object LivePolicy {
             "Die Server-Adresse darf keine Zugangsdaten, Parameter oder Anker enthalten."
         }
         val host = uri.host.lowercase()
+        // Twitch: Die alte Adresse live.twitch.tv (unverschlüsselt, Port 1935) brach bei uns regelmäßig nach
+        // 1–2 Std. ab, während Kick über dieselbe Amazon-Infrastruktur (verschlüsselt, Port 443) stabil lief.
+        // Twitch selbst verteilt heute ingest.global-contribute.live-video.net → alte Adresse automatisch umstellen.
+        if (host == "live.twitch.tv" || host.endsWith(".twitch.tv")) return TWITCH_INGEST
         // Kick läuft über Amazon IVS (*.live-video.net). Das Dashboard zeigt die Adresse oft ohne
         // Port und ohne „/app“. Ohne „/app“ landet der Streamschlüssel als App-Name beim Server,
         // die Verbindung sieht „verbunden“ aus, aber Kick zeigt nie „live“. Deshalb hier ergänzen.

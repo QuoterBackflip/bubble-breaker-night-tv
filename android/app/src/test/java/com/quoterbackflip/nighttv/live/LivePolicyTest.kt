@@ -20,7 +20,7 @@ class LivePolicyTest {
 
     @Test
     fun ingestUrlAcceptsOnlyRtmpWithoutCredentials() {
-        assertEquals("rtmp://live.twitch.tv/app", LivePolicy.normalizeIngestUrl(" rtmp://live.twitch.tv/app/ "))
+        assertEquals(LivePolicy.TWITCH_INGEST, LivePolicy.normalizeIngestUrl(" rtmp://live.twitch.tv/app/ "))
         assertEquals("rtmps://abc.global-contribute.live-video.net:443/app", LivePolicy.normalizeIngestUrl("rtmps://abc.global-contribute.live-video.net/app"))
         // Kick-Dashboard-Varianten: ohne /app, ohne Port, mit Schrägstrich, rtmp statt rtmps
         assertEquals("rtmps://abc.global-contribute.live-video.net:443/app", LivePolicy.normalizeIngestUrl("rtmps://abc.global-contribute.live-video.net/"))
@@ -48,7 +48,7 @@ class LivePolicyTest {
             LiveDestinationSettings(LiveDestinationId.KICK, enabled = true, ingestUrl = "", streamKey = "sk_us-west_abc123")
         ))
         assertEquals(listOf(LiveDestinationId.TWITCH), settings.ready.map { it.id })
-        assertEquals("rtmp://live.twitch.tv/app/live_123456_abc", settings.ready.first().endpoint)
+        assertEquals("${LivePolicy.TWITCH_INGEST}/live_123456_abc", settings.ready.first().endpoint)
         assertFalse(LiveSettings().ready.isNotEmpty())
         assertEquals(LivePolicy.MAX_VIDEO_KBPS, LivePolicy.clampVideoKbps(50_000))
     }
