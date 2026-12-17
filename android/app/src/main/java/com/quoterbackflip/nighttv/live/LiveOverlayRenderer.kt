@@ -39,7 +39,7 @@ object LiveOverlayRenderer {
     private fun drawBanner(canvas: Canvas, text: String) {
         val pad = 12f
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 24f; typeface = Typeface.DEFAULT_BOLD }
-        val line = TextUtils.ellipsize(text, paint, 640f, TextUtils.TruncateAt.END).toString()
+        val line = TextUtils.ellipsize(text, paint, W - 2 * MARGIN - 2 * pad, TextUtils.TruncateAt.END).toString()
         val width = paint.measureText(line) + 2 * pad
         val bottom = H - MARGIN - 100f
         val top = bottom - 24f - 2 * pad

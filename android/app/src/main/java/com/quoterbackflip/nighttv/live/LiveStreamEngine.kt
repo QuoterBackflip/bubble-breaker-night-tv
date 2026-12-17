@@ -471,8 +471,10 @@ object LiveStreamEngine {
         upNextText?.let { return it }
         if (wishNote != null && System.currentTimeMillis() < wishNoteUntil) return wishNote
         rating?.let {
-            val left = ((it.endsAt - System.currentTimeMillis()) / 60_000 + 1).coerceAtLeast(1)
-            return "Wie findest du das Video? !top ${it.count(1)} · !neutral ${it.count(0)} · !flop ${it.count(-1)} · noch $left Min."
+            // Timer vorne, damit er nie abgeschnitten wird (läuft im 5-s-Takt des Sendetakts mit).
+            val secs = ((it.endsAt - System.currentTimeMillis() + 999) / 1000).coerceAtLeast(0)
+            val timer = "%d:%02d".format(secs / 60, secs % 60)
+            return "⏱ $timer · Wie findest du das Video? !top ${it.count(1)} · !neutral ${it.count(0)} · !flop ${it.count(-1)}"
         }
         return null
     }
@@ -612,7 +614,7 @@ object LiveStreamEngine {
                 }
             }
             // Banner mit Restzeit jede Minute auffrischen
-            if (rating != null && (now / 5_000) % 12 == 0L) dirty = true
+            if (rating != null) dirty = true // Timer im Bild aktualisieren
             if (wishNote != null && now >= wishNoteUntil) { wishNote = null; dirty = true }
 
             val exo = player
