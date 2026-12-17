@@ -106,6 +106,7 @@ object LiveStreamEngine {
                 reconnectAttempts.remove(index)
                 updateDestination(index, "verbindet …")
                 appendLog("$label: wieder eingeschaltet")
+                lastAttemptAt[index] = System.currentTimeMillis()
                 runCatching { multi.startStream(MultiType.RTMP, index, destinations[index].endpoint) }
                     .onFailure { scheduleReconnect(index, it.message ?: "Start fehlgeschlagen") }
             }
@@ -196,6 +197,7 @@ object LiveStreamEngine {
 
         logFile = java.io.File(context.applicationContext.filesDir, "live-log.txt")
         reconnectAttempts.clear(); reconnectPending.clear(); paused.clear()
+        lastAttemptAt.clear(); silentAttempts.clear()
         LiveCrashWatch.install(context)
         LiveCrashWatch.markLiveActive(context, true)
         lastHealthLogAt = 0L
@@ -218,6 +220,7 @@ object LiveStreamEngine {
             showOverlay(LiveOverlayRenderer.standby("Gleich geht's los …"))
             ready.forEachIndexed { index, destination ->
                 multi.getStreamClient(MultiType.RTMP, index).setReTries(3)
+                lastAttemptAt[index] = System.currentTimeMillis()
                 appendLog("${destination.id.label}: sende an ${LivePolicy.describeEndpoint(destination.effectiveIngestUrl)}")
                 multi.startStream(MultiType.RTMP, index, destination.endpoint)
             }
@@ -583,6 +586,7 @@ object LiveStreamEngine {
             val now = System.currentTimeMillis()
             var dirty = false
             // Zustandszeile alle 30 Minuten (hilft, Abbrüche zu erklären: Akku, Hitze, Speicher)
+            watchConnections(now)
             if (now - lastHealthLogAt >= 30 * 60_000L) {
                 lastHealthLogAt = now
                 appContext?.let { ctx ->
@@ -666,6 +670,7 @@ object LiveStreamEngine {
         override fun onConnectionStarted(url: String) {}
         override fun onConnectionSuccess() = onMain {
             connected += index; failed -= index
+            silentAttempts.remove(index); lastAttemptAt.remove(index)
             reconnectAttempts.remove(index); reconnectPending.remove(index)
             updateDestination(index, "verbunden")
             appendLog("${destinations[index].id.label}: verbunden")
@@ -694,6 +699,7 @@ object LiveStreamEngine {
         connected -= index
         val retrying = runCatching { multi.getStreamClient(MultiType.RTMP, index).reTry(5000, reason) }.getOrDefault(false)
         if (retrying) {
+            lastAttemptAt[index] = System.currentTimeMillis()
             updateDestination(index, "neuer Versuch …")
             appendLog("$label: $safeReason – neuer Versuch in 5 s")
             return
@@ -731,11 +737,46 @@ object LiveStreamEngine {
             if (index in paused) return@postDelayed
             if (index in connected) return@postDelayed
             runCatching { multi.stopStream(MultiType.RTMP, index) }
+            lastAttemptAt[index] = System.currentTimeMillis()
             runCatching {
                 multi.getStreamClient(MultiType.RTMP, index).setReTries(3)
                 multi.startStream(MultiType.RTMP, index, destinations[index].endpoint)
             }.onFailure { scheduleReconnect(index, it.message ?: "Start fehlgeschlagen") }
         }, delayMs)
+    }
+
+    /**
+     * Wächter (läuft im 5-s-Takt): Hängt ein Ziel nach einem Verbindungsversuch länger als 45 s ohne
+     * Rückmeldung („weder verbunden noch Fehler“), wird erneut verbunden. Nach drei stummen Versuchen
+     * werden alle Verbindungen einmal komplett neu aufgebaut (andere Ziele haken dabei kurz).
+     */
+    private val lastAttemptAt = mutableMapOf<Int, Long>()
+    private val silentAttempts = mutableMapOf<Int, Int>()
+    private fun watchConnections(now: Long) {
+        val multi = stream ?: return
+        destinations.indices.forEach { index ->
+            if (index in connected || index in paused || index in failed || index in reconnectPending) return@forEach
+            val since = lastAttemptAt[index] ?: return@forEach
+            if (now - since < 45_000) return@forEach
+            val label = destinations[index].id.label
+            val silent = (silentAttempts[index] ?: 0) + 1
+            silentAttempts[index] = silent
+            if (silent >= 3) {
+                silentAttempts.clear()
+                appendLog("$label hängt nach mehreren Versuchen – baue alle Verbindungen neu auf")
+                destinations.indices.forEach { i ->
+                    if (i in paused || i in failed) return@forEach
+                    runCatching { multi.stopStream(MultiType.RTMP, i) }
+                    connected -= i
+                    lastAttemptAt[i] = now
+                    runCatching { multi.startStream(MultiType.RTMP, i, destinations[i].endpoint) }
+                    updateDestination(i, "verbindet neu …")
+                }
+            } else {
+                lastAttemptAt[index] = now
+                scheduleReconnect(index, "keine Antwort vom Server (stummer Versuch $silent)")
+            }
+        }
     }
 
     /** Statt die Sendung zu beenden: Pausenbild zeigen und nach 30 s mit anderen Videos weitermachen. */
