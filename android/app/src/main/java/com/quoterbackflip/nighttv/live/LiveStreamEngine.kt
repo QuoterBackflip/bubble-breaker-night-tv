@@ -199,7 +199,7 @@ object LiveStreamEngine {
 
         logFile = java.io.File(context.applicationContext.filesDir, "live-log.txt")
         reconnectAttempts.clear(); reconnectPending.clear(); paused.clear()
-        lastAttemptAt.clear(); silentAttempts.clear()
+        lastAttemptAt.clear(); silentAttempts.clear(); overflowTimes.clear()
         LiveCrashWatch.install(context)
         LiveCrashWatch.markLiveActive(context, true)
         lastHealthLogAt = 0L
@@ -222,6 +222,8 @@ object LiveStreamEngine {
             showOverlay(LiveOverlayRenderer.standby("Gleich geht's los …"))
             ready.forEachIndexed { index, destination ->
                 multi.getStreamClient(MultiType.RTMP, index).setReTries(3)
+                // Tote Verbindungen schneller erkennen (Server antwortet nicht mehr)
+                runCatching { multi.getStreamClient(MultiType.RTMP, index).setCheckServerAlive(true) }
                 lastAttemptAt[index] = System.currentTimeMillis()
                 appendLog("${destination.id.label}: sende an ${LivePolicy.describeEndpoint(destination.effectiveIngestUrl)}")
                 multi.startStream(MultiType.RTMP, index, destination.endpoint)
@@ -756,7 +758,36 @@ object LiveStreamEngine {
      */
     private val lastAttemptAt = mutableMapOf<Int, Long>()
     private val silentAttempts = mutableMapOf<Int, Int>()
+    /**
+     * Sendepuffer-Wächter: Die Video-Bibliothek puffert unbegrenzt, wenn eine Verbindung hängt
+     * (Netz stockt, Server antwortet nicht). Am 17.12. lief der Speicher so in ~25 Min. voll → Absturz.
+     * Jetzt: Puffer > ~12 s wird verworfen; passiert das dreimal in 2 Minuten, wird das Ziel neu verbunden.
+     */
+    private val overflowTimes = mutableMapOf<Int, MutableList<Long>>()
+    private fun guardSendBuffers(now: Long) {
+        val multi = stream ?: return
+        destinations.indices.forEach { index ->
+            if (index in paused) return@forEach
+            val client = runCatching { multi.getStreamClient(MultiType.RTMP, index) }.getOrNull() ?: return@forEach
+            val items = runCatching { client.getItemsInCache() }.getOrDefault(0)
+            if (items < MAX_BUFFERED_PACKETS) return@forEach
+            runCatching { client.clearCache() }
+            val label = destinations[index].id.label
+            val times = overflowTimes.getOrPut(index) { mutableListOf() }
+            times += now
+            times.removeAll { now - it > 120_000 }
+            appendLog("$label: Sendepuffer übergelaufen ($items Pakete) – Verbindung stockt, Puffer geleert")
+            if (times.size >= 3) {
+                times.clear()
+                connected -= index
+                runCatching { multi.stopStream(MultiType.RTMP, index) }
+                scheduleReconnect(index, "Verbindung hängt dauerhaft")
+            }
+        }
+    }
+
     private fun watchConnections(now: Long) {
+        guardSendBuffers(now)
         val multi = stream ?: return
         destinations.indices.forEach { index ->
             if (index in connected || index in paused || index in failed || index in reconnectPending) return@forEach
@@ -872,5 +903,7 @@ object LiveStreamEngine {
     private const val RATING_START_MS = 3 * 60_000L
     private const val UP_NEXT_MS = 60_000L
     private const val TOPIC_VOTE_MS = 10 * 60_000L
+    /** ~12 s bei 30 Bildern + Ton pro Sekunde */
+    private const val MAX_BUFFERED_PACKETS = 900
     private const val WISH_COOLDOWN_MS = 10 * 60_000L
 }
