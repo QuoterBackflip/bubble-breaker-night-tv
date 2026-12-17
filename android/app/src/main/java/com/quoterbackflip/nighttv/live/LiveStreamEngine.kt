@@ -119,6 +119,7 @@ object LiveStreamEngine {
     private val reconnectAttempts = mutableMapOf<Int, Int>()
     private val reconnectPending = mutableSetOf<Int>()
     private var logFile: java.io.File? = null
+    private var lastHealthLogAt = 0L
     private var shuffle = false
     private var lowerThirdEnabled = true
     private var bumperEnabled = true
@@ -195,6 +196,9 @@ object LiveStreamEngine {
 
         logFile = java.io.File(context.applicationContext.filesDir, "live-log.txt")
         reconnectAttempts.clear(); reconnectPending.clear(); paused.clear()
+        LiveCrashWatch.install(context)
+        LiveCrashWatch.markLiveActive(context, true)
+        lastHealthLogAt = 0L
         persistLog(_status.value.log.lastOrNull().orEmpty())
         try {
             val audioSource = PlayerAudioSource()
@@ -578,6 +582,14 @@ object LiveStreamEngine {
             if (token != generation || !_status.value.isActive) return@postDelayed
             val now = System.currentTimeMillis()
             var dirty = false
+            // Zustandszeile alle 30 Minuten (hilft, Abbrüche zu erklären: Akku, Hitze, Speicher)
+            if (now - lastHealthLogAt >= 30 * 60_000L) {
+                lastHealthLogAt = now
+                appContext?.let { ctx ->
+                    val dests = _status.value.destinations.joinToString(" · ") { "${it.id.label}: ${it.state}" }
+                    appendLog("Zustand: ${LiveCrashWatch.deviceLine(ctx)} · $dests")
+                }
+            }
             rating?.let { if (now >= it.endsAt) { finishRating(); dirty = true } }
             // Umfrage starten: 3 Minuten nach Clipbeginn (bei kurzen Clips früher), nicht während der Themenwahl.
             val exoNow = player
@@ -794,6 +806,7 @@ object LiveStreamEngine {
         player = null
         appContext?.let { LiveStreamService.stop(it) }
         persistLog(stamp(LivePolicy.redact(message, secrets)))
+        appContext?.let { LiveCrashWatch.markLiveActive(it, false) }
         reconnectPending.clear()
         val log = (_status.value.log + stamp(LivePolicy.redact(message, secrets))).takeLast(40)
         _status.value = _status.value.copy(

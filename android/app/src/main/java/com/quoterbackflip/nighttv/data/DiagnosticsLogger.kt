@@ -87,6 +87,11 @@ class DiagnosticsLogger(context: Context) {
                 if (!backupFile.exists() && !activeFile.exists()) {
                     appendLine("(Noch keine Ereignisse protokolliert)")
                 }
+                // Sendeprotokoll der Live-Sendungen (inkl. Abstürze und Grund des letzten App-Endes)
+                val liveLog = File(appContext.filesDir, "live-log.txt")
+                appendLine()
+                appendLine("=== Sendeprotokoll (Live) ===")
+                if (liveLog.exists()) append(liveLog.readText(Charsets.UTF_8)) else appendLine("(leer)")
             }
             exportFile.writeText(content, Charsets.UTF_8)
             val uri = FileProvider.getUriForFile(
