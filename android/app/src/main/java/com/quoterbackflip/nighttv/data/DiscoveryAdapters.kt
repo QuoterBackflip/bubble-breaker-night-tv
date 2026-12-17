@@ -62,7 +62,7 @@ class DiscoveryAdapters {
             "filetype:video $query"
         }
         val url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search" +
-            "&gsrnamespace=6&gsrsearch=${enc(searchTerm)}&gsrlimit=${(limit * 3).coerceIn(1, 50)}" +
+            "&gsrnamespace=6&gsrsearch=${enc(searchTerm)}&gsrlimit=50" +
             "&prop=imageinfo%7Cvideoinfo&iiprop=url%7Cmime%7Csize%7Cwidth%7Cheight%7Cmetadata%7Cextmetadata%7Cmediatype&viprop=duration%7Csize%7Cmime%7Cderivatives&origin=*"
         val pages = getJson(url).optJSONObject("query")?.optJSONArray("pages") ?: JSONArray()
         val targetProvider = if (ccRestreamOnly) ProviderId.COMMONS_CC else ProviderId.COMMONS
@@ -81,7 +81,8 @@ class DiscoveryAdapters {
                 !original.endsWith(".ogv", true) && !original.endsWith(".ogg", true)
             val direct = playable?.url ?: if (originalOk) original else return@mapNotNull null
             val duration = number(info.opt("duration")).toLong().takeIf { it > 0 } ?: parseDuration(meta.optJSONObject("Duration")?.optString("value") ?: "")
-            if (duration <= 0 || duration > 150 * 60) return@mapNotNull null
+            // Wie bei allen anderen Quellen: nur 20–150 Minuten (Commons lieferte sonst viele 2-Minuten-Clips)
+            if (duration !in 20L * 60..150L * 60) return@mapNotNull null
             val licenseName = meta.value("LicenseShortName")
             val licenseUrl = meta.value("LicenseUrl")
             val licenseId = identifyLicense(licenseName, licenseUrl)
