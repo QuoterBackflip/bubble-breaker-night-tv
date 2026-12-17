@@ -19,7 +19,9 @@ android {
         // Jeder GitHub-Build bekommt eine höhere Versionsnummer, damit Updates sauber drüber installieren.
         val runNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toIntOrNull() ?: 0
         versionCode = 1000 + runNumber
-        versionName = "1.0.$runNumber"
+        // Anzeige-Version im Format x.xx.xx (z. B. Lauf 57 → 1.00.57, Lauf 123 → 1.01.23).
+        // versionCode bleibt 1000 + Lauf, damit jedes Update weiter über die alte App installiert.
+        versionName = "1.%02d.%02d".format(runNumber / 100, runNumber % 100)
     }
 
     // Fester Debug-Schlüssel im Repo: Vorher hat jeder GitHub-Build mit einem neuen Zufallsschlüssel
