@@ -24,7 +24,7 @@ object LiveOverlayRenderer {
     /** Stand der Zuschauer-Abstimmung für die Einblendung oben rechts. */
     data class PollView(val titles: List<String>, val counts: List<Int>, val skipCount: Int, val skipNeeded: Int, val note: String = "", val heading: String = "Was kommt als Nächstes?")
 
-    fun clipOverlay(title: String?, lowerThird: String?, poll: PollView? = null, greeting: String? = null, banner: String? = null): Bitmap {
+    fun clipOverlay(title: String?, lowerThird: String?, poll: PollView? = null, greeting: String? = null, banner: String? = null, reaction: String? = null): Bitmap {
         val bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         if (!title.isNullOrBlank()) drawBox(canvas, title, 34f, top = MARGIN, fromBottom = false, maxLines = 2, bold = true, maxBoxWidth = if (poll != null) W - 2 * MARGIN - POLL_W - 20f else null)
@@ -32,7 +32,35 @@ object LiveOverlayRenderer {
         if (poll != null && poll.titles.isNotEmpty()) drawPoll(canvas, poll)
         if (!greeting.isNullOrBlank()) drawGreeting(canvas, greeting)
         if (!banner.isNullOrBlank()) drawBanner(canvas, banner)
+        if (!reaction.isNullOrBlank()) drawReaction(canvas, reaction)
         return bitmap
+    }
+
+    /** Kommentar des Reaktions-Bots oben links (der Titel ist dann schon ausgeblendet; rechts bleibt Platz für die Wahl). */
+    private fun drawReaction(canvas: Canvas, text: String) {
+        val pad = 16f
+        val maxBox = W - 2 * MARGIN - POLL_W - 20f
+        val head = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(200, 250, 114); textSize = 18f; typeface = Typeface.DEFAULT_BOLD }
+        val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 26f }
+        val layout = StaticLayout.Builder.obtain(text, 0, text.length, body, (maxBox - 2 * pad - 6f).toInt())
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setMaxLines(4)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .setLineSpacing(4f, 1f)
+            .build()
+        val label = "DAMALS & HEUTE"
+        val textWidth = maxOf((0 until layout.lineCount).maxOf { layout.getLineWidth(it) }, head.measureText(label))
+        val width = textWidth + 2 * pad + 6f
+        val height = pad + 22f + 8f + layout.height + pad
+        val left = MARGIN
+        val top = MARGIN
+        canvas.drawRoundRect(RectF(left, top, left + width, top + height), 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(205, 0, 0, 0) })
+        canvas.drawRect(left, top, left + 6f, top + height, Paint().apply { color = Color.rgb(200, 250, 114) })
+        canvas.drawText(label, left + pad + 6f, top + pad + 16f, head)
+        canvas.save()
+        canvas.translate(left + pad + 6f, top + pad + 30f)
+        layout.draw(canvas)
+        canvas.restore()
     }
 
     /** Hinweiszeile unten links über der Bauchbinde („Gleich im Programm …“, Wunsch, Bewertung). */

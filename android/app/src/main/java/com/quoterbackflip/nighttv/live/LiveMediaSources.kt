@@ -124,11 +124,15 @@ class PlayerAudioSource : AudioSource(), TeeAudioProcessor.AudioBufferSink {
             pendingSize = 0
             acceptsData = sampleRateHz == LivePolicy.AUDIO_SAMPLE_RATE && channelCount == 2 && encoding == C.ENCODING_PCM_16BIT
         }
+        // Neues Video / Sprung: Tonausschnitt für den Reaktions-Bot neu beginnen.
+        AudioSnippetRecorder.clear()
     }
 
     override fun handleBuffer(buffer: ByteBuffer) {
         synchronized(lock) {
             if (!acceptsData) return
+            // Kopie für den Reaktions-Bot (letzte 20 s, 16 kHz Mono) – liest nur, verändert den Puffer nicht.
+            AudioSnippetRecorder.feed(buffer, LivePolicy.AUDIO_SAMPLE_RATE)
             val bytes = buffer.remaining()
             if (bytes >= MAX_BUFFERED_BYTES) { pendingSize = 0; return }
             if (pendingSize + bytes > MAX_BUFFERED_BYTES) {

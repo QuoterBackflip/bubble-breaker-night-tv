@@ -3,6 +3,7 @@ package com.quoterbackflip.nighttv.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.Podcasts
@@ -225,7 +226,10 @@ fun LiveMobileTab(
                     }
                 }
                 if (active) {
-                    TextButton(onClick = { LiveStreamEngine.testGreeting() }) { Text("Begrüßung testen") }
+                    Row {
+                        TextButton(onClick = { LiveStreamEngine.testGreeting() }) { Text("Begrüßung testen") }
+                        TextButton(onClick = { LiveStreamEngine.testReaction() }) { Text("Kommentar testen") }
+                    }
                 }
                 if (formMessage.isNotBlank()) Text(formMessage, fontSize = 12.sp, color = NtWarn)
 
@@ -432,6 +436,103 @@ fun LiveMobileTab(
                                     "Der Begrüßungs-Bot zeigt höchstens alle 5 Minuten „Willkommen, Name!“ im Bild – für die Person, die zuletzt zum ersten Mal geschrieben hat. " +
                                     "Deine eigenen Nachrichten zählen für die Begrüßung nicht – zum Testen ein zweites Konto nehmen oder „Begrüßung testen“. " +
                                     "Der Chat wird nur gelesen, die App schreibt nichts hinein. Falls Kick den Kanalnamen blockiert, trag die Chatroom-ID (nur Ziffern) ein.",
+                                fontSize = 11.sp,
+                                color = NtMuted
+                            )
+                        }
+                    }
+                }
+
+                NtCollapsible(key = "set_reaction", title = "Reaktions-Bot (KI)", icon = Icons.Default.AutoAwesome, summary = "Damals & heute – Einordnung im Bild", initiallyOpen = false, accent = NtAccent) {
+                    val reactionStore = remember(context) { com.quoterbackflip.nighttv.live.ReactionSettingsStore(context) }
+                    var reaction by remember { mutableStateOf(reactionStore.load()) }
+                    var reactionKeyInput by remember { mutableStateOf("") }
+                    var intervalInput by remember { mutableStateOf(reaction.intervalMinutes.toString()) }
+                    var limitInput by remember { mutableStateOf(reaction.dailyLimit.toString()) }
+                    var usedToday by remember { mutableStateOf(reactionStore.usedToday()) }
+                    LaunchedEffect(active) { while (true) { usedToday = reactionStore.usedToday(); delay(10_000) } }
+                    fun saveReaction(next: com.quoterbackflip.nighttv.live.ReactionSettings) { reaction = next; reactionStore.save(next) }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = NtSurfaceHi),
+                        border = BorderStroke(1.dp, NtStroke),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Reaktions-Bot", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                                Switch(checked = reaction.enabled, enabled = !active, onCheckedChange = { checked -> saveReaction(reaction.copy(enabled = checked)) })
+                            }
+                            Text(
+                                when {
+                                    reaction.apiKey.isBlank() -> "Kein API-Schlüssel gespeichert"
+                                    else -> "✓ Schlüssel gespeichert · heute $usedToday von ${reaction.dailyLimit} Anfragen"
+                                },
+                                fontSize = 13.sp, color = if (reaction.apiKey.isBlank()) NtWarn else NtSuccess
+                            )
+                            OutlinedTextField(
+                                value = reactionKeyInput,
+                                onValueChange = { reactionKeyInput = it.trim() },
+                                label = { Text(if (reaction.apiKey.isBlank()) "Gemini-API-Schlüssel" else "Neuer Gemini-API-Schlüssel (optional)") },
+                                singleLine = true,
+                                enabled = !active,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = intervalInput,
+                                    onValueChange = { intervalInput = it.filter(Char::isDigit).take(2) },
+                                    label = { Text("Alle … Min.") },
+                                    singleLine = true,
+                                    enabled = !active,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = limitInput,
+                                    onValueChange = { limitInput = it.filter(Char::isDigit).take(4) },
+                                    label = { Text("Tageslimit") },
+                                    singleLine = true,
+                                    enabled = !active,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            OutlinedTextField(
+                                value = reaction.model,
+                                onValueChange = { saveReaction(reaction.copy(model = it.trim())) },
+                                label = { Text("Modell") },
+                                singleLine = true,
+                                enabled = !active,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Ton mitschicken (letzte 20 s)", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                Switch(checked = reaction.withAudio, enabled = !active, onCheckedChange = { checked -> saveReaction(reaction.copy(withAudio = checked)) })
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = {
+                                    saveReaction(reaction.copy(
+                                        apiKey = reactionKeyInput.ifBlank { reaction.apiKey },
+                                        intervalMinutes = (intervalInput.toIntOrNull() ?: reaction.intervalMinutes).coerceIn(1, 60),
+                                        dailyLimit = (limitInput.toIntOrNull() ?: reaction.dailyLimit).coerceIn(1, 5000)
+                                    ))
+                                    reaction = reactionStore.load()
+                                    reactionKeyInput = ""
+                                    intervalInput = reaction.intervalMinutes.toString()
+                                    limitInput = reaction.dailyLimit.toString()
+                                }, enabled = !active) { Text("Speichern") }
+                                if (reaction.apiKey.isNotBlank()) {
+                                    OutlinedButton(onClick = { saveReaction(reaction.copy(apiKey = "", enabled = false)) }, enabled = !active) { Text("Schlüssel löschen") }
+                                }
+                            }
+                            NtHelp(
+                                "Alle paar Minuten ordnet eine KI (Google Gemini) das laufende Video oben links im Bild ein: Was zeigt es über die Gesellschaft damals, und wie ist das heute? " +
+                                    "Grundlage sind Titel, Quelle und Thema, mit „Ton mitschicken“ zusätzlich die letzten 20 Sekunden Ton. Jeder dritte Kommentar stellt dem Chat eine Frage. " +
+                                    "Den API-Schlüssel bekommst du kostenlos bei Google AI Studio (aistudio.google.com → „Get API key“). Im kostenlosen Kontingent kostet das nichts, Google darf die Daten dann aber zur Verbesserung nutzen. " +
+                                    "Mit Abrechnung zahlst du je Anfrage einen Bruchteil eines Cents; der Ton macht den größten Teil aus. Das Tageslimit zählt Anfragen und setzt sich um Mitternacht zurück. " +
+                                    "Ein- und ausschalten geht nur vor dem Live-Start. Während der Sendung holt „Kommentar testen“ sofort einen Kommentar. Alles steht im Sendeprotokoll („Kommentar: …“).",
                                 fontSize = 11.sp,
                                 color = NtMuted
                             )

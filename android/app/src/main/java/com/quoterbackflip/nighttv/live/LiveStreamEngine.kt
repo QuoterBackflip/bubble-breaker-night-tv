@@ -138,6 +138,18 @@ object LiveStreamEngine {
     private var pollNote = ""
     private var inClip = false
 
+    // Reaktions-Bot (KI-Einordnung des laufenden Videos)
+    private var reactionSettings: ReactionSettings? = null
+    private var reactionStore: ReactionSettingsStore? = null
+    private var reactionText: String? = null
+    private var reactionUntil = 0L
+    private var nextReactionAt = 0L
+    private var reactionInFlight = false
+    private var reactionCount = 0
+    private var reactionLimitLogged = false
+    private val reactionsForClip = mutableListOf<String>()
+    private var clipItem: MediaItem? = null
+
     // Begrüßungs-Bot
     private var greeter: ChatGreeter? = null
     private var greetingName: String? = null
@@ -234,6 +246,7 @@ object LiveStreamEngine {
             pollEnabled = chatSettings.pollEnabled
             greeter = if (chatSettings.greetEnabled) ChatGreeter(ignoredNames = setOf(chatSettings.twitchChannel, chatSettings.kickChannel)) else null
             greetingName = null
+            setupReactionBot(context.applicationContext)
             viewerStore = ViewerStore(context.applicationContext)
             chatSettingsNow = chatSettings
             blockTopic = ""; playedInBlock.clear(); recentIds.clear(); plannedTopic = null
@@ -451,6 +464,11 @@ object LiveStreamEngine {
         ) else null
         clipTitle = item.title
         clipLowerThird = lowerThird
+        clipItem = item
+        reactionsForClip.clear()
+        reactionText = null
+        // Erster Kommentar frühestens 75 s nach Clipbeginn (Ton sammeln, Titel ist dann ausgeblendet).
+        nextReactionAt = maxOf(nextReactionAt, System.currentTimeMillis() + FIRST_REACTION_DELAY_MS)
         inClip = true
         updateKickTitle(item.title)
         titleVisible = true
@@ -489,7 +507,8 @@ object LiveStreamEngine {
         if (!_status.value.isActive || !inClip) return
         val p = poll?.takeIf { it.options.isNotEmpty() }
         val view = p?.let { LiveOverlayRenderer.PollView(it.options.map { o -> o.title }, it.counts, it.skipCount, 0 /* !skip wird nicht im Bild beworben */, pollNote, heading = "Nächstes Thema?") }
-        showOverlay(LiveOverlayRenderer.clipOverlay(if (titleVisible) clipTitle else null, clipLowerThird, view, greetingName, bannerText()))
+        val reaction = reactionText?.takeIf { !titleVisible && System.currentTimeMillis() < reactionUntil }
+        showOverlay(LiveOverlayRenderer.clipOverlay(if (titleVisible) clipTitle else null, clipLowerThird, view, greetingName, bannerText(), reaction))
         val all = poll
         _status.value = _status.value.copy(
             pollLine = buildString {
@@ -561,6 +580,74 @@ object LiveStreamEngine {
         }
     }
 
+    private fun setupReactionBot(context: Context) {
+        val store = ReactionSettingsStore(context)
+        val settings = store.load()
+        reactionStore = store
+        reactionText = null; reactionInFlight = false; reactionCount = 0; reactionLimitLogged = false
+        reactionsForClip.clear(); nextReactionAt = 0L
+        reactionSettings = settings.takeIf { it.ready }
+        when {
+            !settings.enabled -> Unit
+            settings.apiKey.isBlank() -> appendLog("Reaktions-Bot: eingeschaltet, aber kein API-Schlüssel – bleibt aus")
+            else -> appendLog("Reaktions-Bot an: ${settings.model}, alle ${settings.intervalMinutes} Min., Tageslimit ${settings.dailyLimit} (heute schon ${store.usedToday()})" + if (settings.withAudio) ", mit Ton" else ", ohne Ton")
+        }
+    }
+
+    /** Kommentar anfordern, wenn es Zeit ist (aus dem 5-s-Takt). */
+    private fun maybeRequestReaction(now: Long, token: Int) {
+        val settings = reactionSettings ?: return
+        val store = reactionStore ?: return
+        val item = clipItem ?: return
+        val exo = player ?: return
+        if (!inClip || reactionInFlight || titleVisible || now < nextReactionAt || !exo.isPlaying) return
+        if (store.usedToday() >= settings.dailyLimit) {
+            if (!reactionLimitLogged) { reactionLimitLogged = true; appendLog("Reaktions-Bot: Tageslimit (${settings.dailyLimit}) erreicht – Pause bis Mitternacht") }
+            nextReactionAt = now + 10 * 60_000L
+            return
+        }
+        reactionLimitLogged = false
+        // Nicht in den letzten 40 Sekunden eines Videos anfangen.
+        if (exo.duration > 0 && exo.duration - exo.currentPosition < 40_000) { nextReactionAt = now + 60_000; return }
+        val info = ReactionBot.ClipInfo(item.title, item.source, lastTopic, exo.currentPosition.coerceAtLeast(0), exo.duration.coerceAtLeast(0))
+        val wav = if (settings.withAudio) AudioSnippetRecorder.snapshotWav() else null
+        val askChat = reactionCount % 3 == 2
+        val clipId = item.id
+        reactionInFlight = true
+        store.countRequest()
+        ReactionBot.request(settings, info, reactionsForClip.takeLast(4), wav, askChat) { result ->
+            if (token != generation) return@request
+            reactionInFlight = false
+            val after = System.currentTimeMillis()
+            result.onSuccess { text ->
+                nextReactionAt = after + settings.intervalMinutes * 60_000L
+                if (!_status.value.isActive || clipItem?.id != clipId) return@onSuccess // Video schon vorbei
+                reactionCount += 1
+                reactionsForClip += text
+                reactionText = text
+                reactionUntil = after + REACTION_SHOW_MS
+                appendLog("Kommentar: $text")
+                renderClipOverlay()
+            }.onFailure {
+                // Bei Fehlern länger warten, damit nichts unnötig Kontingent frisst.
+                nextReactionAt = after + maxOf(settings.intervalMinutes, 5) * 60_000L
+                appendLog("Reaktions-Bot: ${LivePolicy.redact(it.message ?: "Fehler", listOf(settings.apiKey))}")
+            }
+        }
+    }
+
+    /** Zum Ausprobieren: nächsten Kommentar sofort anfordern (zählt fürs Tageslimit). */
+    fun testReaction() {
+        main.post {
+            if (!_status.value.isActive) return@post
+            if (reactionSettings == null) { appendLog("Reaktions-Bot ist aus (Schalter oder API-Schlüssel fehlt)"); return@post }
+            if (titleVisible) { titleVisible = false; renderClipOverlay() }
+            nextReactionAt = 0L
+            appendLog("Kommentar angefordert …")
+            maybeRequestReaction(System.currentTimeMillis(), generation)
+        }
+    }
+
     /** Zum Ausprobieren: Begrüßung sofort mit Beispielnamen einblenden. */
     fun testGreeting(name: String = "Testzuschauer") {
         if (!_status.value.isActive || !inClip) return
@@ -622,6 +709,8 @@ object LiveStreamEngine {
             // Banner mit Restzeit jede Minute auffrischen
             if (rating != null) dirty = true // Timer im Bild aktualisieren
             if (wishNote != null && now >= wishNoteUntil) { wishNote = null; dirty = true }
+            if (reactionText != null && now >= reactionUntil) { reactionText = null; dirty = true }
+            maybeRequestReaction(now, token)
 
             val exo = player
             if (inClip && exo != null && pendingTopicOptions.isNotEmpty() && exo.duration > 0 &&
@@ -890,6 +979,8 @@ object LiveStreamEngine {
         poll = null
         greeter = null
         greetingName = null
+        reactionSettings = null; reactionStore = null; reactionText = null
+        reactionInFlight = false; reactionsForClip.clear(); clipItem = null; nextReactionAt = 0L
         inClip = false
         finishRating()
         upNextText = null; wishNote = null
@@ -925,6 +1016,8 @@ object LiveStreamEngine {
 
     private val OVERLAY_TOKEN = Any()
     private const val GREETING_SHOW_MS = 10_000L
+    private const val REACTION_SHOW_MS = 25_000L
+    private const val FIRST_REACTION_DELAY_MS = 75_000L
     private const val RATING_MS = 5 * 60_000L
     private const val RATING_START_MS = 3 * 60_000L
     private const val UP_NEXT_MS = 60_000L
