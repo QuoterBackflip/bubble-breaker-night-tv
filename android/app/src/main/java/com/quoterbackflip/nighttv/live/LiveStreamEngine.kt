@@ -223,8 +223,9 @@ object LiveStreamEngine {
             showOverlay(LiveOverlayRenderer.standby("Gleich geht's los …"))
             ready.forEachIndexed { index, destination ->
                 multi.getStreamClient(MultiType.RTMP, index).setReTries(3)
-                // Tote Verbindungen schneller erkennen (Server antwortet nicht mehr)
-                runCatching { multi.getStreamClient(MultiType.RTMP, index).setCheckServerAlive(true) }
+                // KEIN setCheckServerAlive(true): Das prüft per Ping (ICMP/Echo), den Twitch und Kick nicht
+                // beantworten → jede Verbindung wird kurz nach „verbunden“ als „No response from server“ beendet.
+                // Tote Verbindungen erkennen stattdessen Sendepuffer-Wächter und Verbindungswächter.
                 lastAttemptAt[index] = System.currentTimeMillis()
                 appendLog("${destination.id.label}: sende an ${LivePolicy.describeEndpoint(destination.effectiveIngestUrl)}")
                 multi.startStream(MultiType.RTMP, index, destination.endpoint)
