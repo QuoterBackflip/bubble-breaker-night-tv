@@ -195,6 +195,18 @@ fun LiveMobileTab(
                                 try {
                                     LiveStreamEngine.start(context, settings, shuffleEnabled, showLowerThird, bumperEnabled)
                                     formMessage = ""
+                                    // Für den Betrieb bei gesperrtem Bildschirm: Android/MIUI soll die App nicht
+                                    // per Akku-Optimierung drosseln. Fragt nur, solange die Ausnahme fehlt.
+                                    val power = context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                                    if (power != null && !power.isIgnoringBatteryOptimizations(context.packageName)) {
+                                        runCatching {
+                                            context.startActivity(
+                                                android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                                    .setData(android.net.Uri.parse("package:${context.packageName}"))
+                                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    }
                                 } catch (error: IllegalArgumentException) {
                                     formMessage = error.message ?: "Live-Start nicht möglich."
                                 }
