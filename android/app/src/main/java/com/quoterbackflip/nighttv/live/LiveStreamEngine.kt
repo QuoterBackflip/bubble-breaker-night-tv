@@ -954,16 +954,15 @@ object LiveStreamEngine {
             val silent = (silentAttempts[index] ?: 0) + 1
             silentAttempts[index] = silent
             if (silent >= 3) {
-                silentAttempts.clear()
-                appendLog("$label hängt nach mehreren Versuchen – baue alle Verbindungen neu auf")
-                destinations.indices.forEach { i ->
-                    if (i in paused || i in failed) return@forEach
-                    runCatching { multi.stopStream(MultiType.RTMP, i) }
-                    connected -= i
-                    lastAttemptAt[i] = now
-                    runCatching { multi.startStream(MultiType.RTMP, i, destinations[i].endpoint) }
-                    updateDestination(i, "verbindet neu …")
-                }
+                // Nur das hängende Ziel neu aufbauen. Früher wurden ALLE Verbindungen neu gestartet –
+                // dabei riss am 18.12. 00:11 die bis dahin stabile Kick-Verbindung mit ab.
+                silentAttempts.remove(index)
+                appendLog("$label hängt nach mehreren Versuchen – baue nur $label komplett neu auf")
+                runCatching { multi.stopStream(MultiType.RTMP, index) }
+                connected -= index
+                lastAttemptAt[index] = now
+                runCatching { multi.startStream(MultiType.RTMP, index, destinations[index].endpoint) }
+                updateDestination(index, "verbindet neu …")
             } else {
                 lastAttemptAt[index] = now
                 scheduleReconnect(index, "keine Antwort vom Server (stummer Versuch $silent)")

@@ -38,11 +38,32 @@ object LiveCrashWatch {
         val app = context.applicationContext
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            // Netzfehler aus den Hintergrund-Aufgaben der Video-Bibliothek (z. B. „Broken pipe“, wenn das WLAN kurz
+            // wegbricht) dürfen die App NICHT beenden. Am 18.12. 13:15 riss so ein kurzer Netz-Aussetzer die ganze
+            // Sendung mit. Die Verbindungswächter bauen Twitch/Kick danach selbst neu auf.
+            if (isNetworkNoise(thread, error)) {
+                append(app, "Netzfehler abgefangen (kein Absturz): ${error.javaClass.simpleName}: ${error.message?.take(120)}")
+                return@setDefaultUncaughtExceptionHandler
+            }
             val frames = error.stackTrace.take(6).joinToString(" ← ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
             append(app, "ABSTURZ (${thread.name}): ${error.javaClass.simpleName}: ${error.message?.take(160)} | $frames")
             error.cause?.let { append(app, "  Ursache: ${it.javaClass.simpleName}: ${it.message?.take(160)}") }
             previous?.uncaughtException(thread, error)
         }
+    }
+
+    /** Nur Ein-/Ausgabe-Fehler aus Hintergrund-Coroutinen – nie Fehler im Hauptthread oder Programmfehler. */
+    internal fun isNetworkNoise(thread: Thread, error: Throwable): Boolean {
+        if (thread.name == "main") return false
+        if (!thread.name.startsWith("DefaultDispatcher-worker")) return false
+        var current: Throwable? = error
+        repeat(4) {
+            val e = current ?: return false
+            if (e is java.io.IOException || e is java.nio.channels.ClosedChannelException ||
+                e.javaClass.name.startsWith("io.ktor.utils.io") && e.javaClass.simpleName.contains("Closed")) return true
+            current = e.cause
+        }
+        return false
     }
 
     fun markLiveActive(context: Context, active: Boolean) {
