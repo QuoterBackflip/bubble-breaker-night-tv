@@ -140,8 +140,8 @@ fun NightTvApp() {
     val adapters = remember { DiscoveryAdapters() }
     val scope = rememberCoroutineScope()
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var tabBeforeSettings by remember { mutableIntStateOf(0) }
+    var selectedTab by remember { mutableIntStateOf(1) }
+    var tabBeforeSettings by remember { mutableIntStateOf(1) }
     var settingsPage by remember { mutableIntStateOf(0) }
     var catalog by remember { mutableStateOf(dataStore.loadCatalog()) }
     var rejectedKeys by remember { mutableStateOf(dataStore.loadRejectedKeys()) }
@@ -409,6 +409,7 @@ fun NightTvApp() {
             val outcomes = mutableListOf<SourceFetchOutcome>()
             val existingKeys = catalog.map { it.externalKey }.toSet() + rejectedKeys
             val collectedHits = mutableListOf<DiscoveryHit>()
+            var addedCount = 0
 
             // Alle Quellen gleichzeitig abfragen: Eine langsame Quelle (z. B. Internet Archive)
             // blockiert so nicht mehr die anderen, und jede Quelle hat ein festes Zeitlimit.
@@ -432,15 +433,26 @@ fun NightTvApp() {
                 }
                 sourceOutcomes = outcomes.toList()
                 discoveryHits = collectedHits.toList()
+                // Treffer direkt als (gesperrte) Prüfkandidaten ablegen – kein manuelles „Zur Prüfung“ mehr.
+                val known = catalog.map { it.externalKey }.toSet() + rejectedKeys
+                val fresh = result.hits.filter { hit ->
+                    !hit.discoveryOnly && hit.directMediaUrl.isNotBlank() && hit.externalKey !in known && when (licenseFilter) {
+                        LicenseSignalFilter.ALL -> true
+                        LicenseSignalFilter.CLEAR_SIGNAL_ONLY -> hit.hasClearLicenseSignal
+                        LicenseSignalFilter.ALLOW_DERIVATIVES_ONLY -> !hit.noDerivatives
+                    }
+                }.distinctBy { it.externalKey }
+                if (fresh.isNotEmpty()) {
+                    persistCatalog(catalog + fresh.map { candidateFromHit(it.copy(searchTopic = chosenQuery)) })
+                    addedCount += fresh.size
+                }
             }
 
             searchJob = null
             val failures = outcomes.count { !it.ok }
-            statusMessage = if (failures > 0) {
-                "${collectedHits.size} Treffer gefunden ($failures Quelle(n) nicht erreichbar)."
-            } else {
-                "${collectedHits.size} Treffer geladen. Alle bleiben bis zur Prüfung gesperrt."
-            }
+            statusMessage = (if (addedCount > 0) "$addedCount neue Kandidaten zu „$chosenQuery“ – stehen unten zum Prüfen bereit."
+                else "Keine neuen Videos zu „$chosenQuery“ gefunden (bekannte und abgelehnte werden übersprungen).") +
+                (if (failures > 0) " $failures Quelle(n) nicht erreichbar." else "")
         }
     }
 
@@ -585,7 +597,7 @@ fun NightTvApp() {
         LaunchedEffect(statusMessage) {
             if (statusMessage.isNotBlank()) { delay(8_000); statusMessage = "" }
         }
-        val tabTitles = listOf("Entdecken", "Prüfen", "Sendeliste", "Manager", "Live", "Einstellungen")
+        val tabTitles = listOf("Suchen & Prüfen", "Suchen & Prüfen", "Sendeliste", "Manager", "Live", "Einstellungen")
         Scaffold(
             containerColor = NtInk,
             topBar = {
@@ -645,12 +657,7 @@ fun NightTvApp() {
                         }) { Icon(icon, contentDescription = null) }
                     }
                     NavigationBarItem(
-                        selected = selectedTab == 0, onClick = { selectedTab = 0 }, colors = itemColors,
-                        icon = { navIcon(Icons.Default.Search, 0) },
-                        label = { Text("Suche", maxLines = 1, fontSize = 11.sp) }
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 1, onClick = { selectedTab = 1 }, colors = itemColors,
+                        selected = selectedTab == 0 || selectedTab == 1, onClick = { selectedTab = 1 }, colors = itemColors,
                         icon = { navIcon(Icons.Default.VerifiedUser, reviewCount) },
                         label = { Text("Prüfen", maxLines = 1, fontSize = 11.sp) }
                     )
@@ -700,53 +707,7 @@ fun NightTvApp() {
                 }
 
                 when (selectedTab) {
-                    0 -> DiscoveryMobileTab(
-                        searchQuery = searchQuery,
-                        onQueryChange = { searchQuery = it },
-                        isSearching = searchJob != null,
-                        progress = searchProgress,
-                        total = searchTotal,
-                        activeProviders = activeProviders,
-                        onToggleProvider = { p ->
-                            if (p in activeProviders && activeProviders.size > 1) activeProviders.remove(p)
-                            else if (p !in activeProviders) activeProviders.add(p)
-                        },
-                        onSelectCcOnlyProviders = {
-                            activeProviders.clear()
-                            activeProviders.addAll(ProviderId.entries.filter { it.isCcRestreamFocused })
-                            statusMessage = "Nur CC-/PD-fokussierte Quellen aktiviert (ohne NC)."
-                        },
-                        onSelectAllProviders = {
-                            activeProviders.clear()
-                            activeProviders.addAll(ProviderId.entries)
-                            statusMessage = "Alle aktiven Quellen ausgewählt."
-                        },
-                        licenseFilter = licenseFilter,
-                        onSelectLicenseFilter = { licenseFilter = it },
-                        onSearch = { runSearch(surprise = false) },
-                        onSurprise = { runSearch(surprise = true) },
-                        onCancelSearch = { cancelSearch() },
-                        outcomes = sourceOutcomes,
-                        hits = discoveryHits,
-                        autoRefill = autoRefill,
-                        autoRefillInfo = autoRefillInfo,
-                        onToggleAutoRefill = { autoRefill = it },
-                        onStageHit = { hit ->
-                            if (hit.discoveryOnly || hit.alreadyStagedOrRejected) return@DiscoveryMobileTab
-                            val newItem = candidateFromHit(hit)
-                            persistCatalog(catalog + newItem)
-                            discoveryHits = discoveryHits.map {
-                                if (it.externalKey == hit.externalKey) it.copy(alreadyStagedOrRejected = true) else it
-                            }
-                            statusMessage = "Als gesperrter Prüfkandidat übernommen: ${hit.title}"
-                        },
-                        onRejectHit = { hit ->
-                            persistRejected(rejectedKeys + hit.externalKey)
-                            discoveryHits = discoveryHits.filterNot { it.externalKey == hit.externalKey }
-                        }
-                    )
-
-                    1 -> if (quickReview) QuickReviewScreen(
+                    0, 1 -> if (quickReview) QuickReviewScreen(
                         queue = catalog.filter { it.workflowArea == WorkflowArea.REVIEW && it.status != ApprovalStatus.APPROVED },
                         onApprove = { item, topic, kick, twitch ->
                             val approvedItem = com.quoterbackflip.nighttv.data.ApprovalRules.quickApprove(
@@ -809,6 +770,47 @@ fun NightTvApp() {
                             persistRejected(rejectedKeys + item.externalKey)
                             persistCatalog(catalog.filterNot { it.id == item.id })
                             statusMessage = "Abgelehnt & entfernt: ${item.title}"
+                        },
+                        header = {
+                            NtCollapsible(
+                                key = "search_panel",
+                                title = "Neue Videos suchen",
+                                icon = Icons.Default.Search,
+                                summary = if (searchJob != null) "Suche läuft … ($searchProgress/$searchTotal)" else "Treffer landen direkt hier unten zum Prüfen",
+                                initiallyOpen = true
+                            ) {
+                                SearchPanel(
+                                    searchQuery = searchQuery,
+                                    onQueryChange = { searchQuery = it },
+                                    isSearching = searchJob != null,
+                                    progress = searchProgress,
+                                    total = searchTotal,
+                                    activeProviders = activeProviders,
+                                    onToggleProvider = { p ->
+                                        if (p in activeProviders && activeProviders.size > 1) activeProviders.remove(p)
+                                        else if (p !in activeProviders) activeProviders.add(p)
+                                    },
+                                    onSelectCcOnlyProviders = {
+                                        activeProviders.clear()
+                                        activeProviders.addAll(ProviderId.entries.filter { it.isCcRestreamFocused })
+                                        statusMessage = "Nur CC-/PD-fokussierte Quellen aktiviert (ohne NC)."
+                                    },
+                                    onSelectAllProviders = {
+                                        activeProviders.clear()
+                                        activeProviders.addAll(ProviderId.entries)
+                                        statusMessage = "Alle aktiven Quellen ausgewählt."
+                                    },
+                                    licenseFilter = licenseFilter,
+                                    onSelectLicenseFilter = { licenseFilter = it },
+                                    onSearch = { runSearch(surprise = false) },
+                                    onSurprise = { runSearch(surprise = true) },
+                                    onCancelSearch = { cancelSearch() },
+                                    outcomes = sourceOutcomes,
+                                    autoRefill = autoRefill,
+                                    autoRefillInfo = autoRefillInfo,
+                                    onToggleAutoRefill = { autoRefill = it }
+                                )
+                            }
                         }
                     )
 
@@ -884,8 +886,12 @@ fun NightTvApp() {
     }
 }
 
+/**
+ * Suche oben im Tab „Prüfen“ (früher eigener Tab): Treffer landen direkt als gesperrte Prüfkandidaten
+ * in der Liste darunter – kein Rüberschicken mehr.
+ */
 @Composable
-private fun DiscoveryMobileTab(
+private fun SearchPanel(
     searchQuery: String,
     onQueryChange: (String) -> Unit,
     isSearching: Boolean,
@@ -901,26 +907,12 @@ private fun DiscoveryMobileTab(
     onSurprise: () -> Unit,
     onCancelSearch: () -> Unit,
     outcomes: List<SourceFetchOutcome>,
-    hits: List<DiscoveryHit>,
     autoRefill: Boolean,
     autoRefillInfo: String,
-    onToggleAutoRefill: (Boolean) -> Unit,
-    onStageHit: (DiscoveryHit) -> Unit,
-    onRejectHit: (DiscoveryHit) -> Unit
+    onToggleAutoRefill: (Boolean) -> Unit
 ) {
-    val visibleHits = remember(hits, licenseFilter) {
-        when (licenseFilter) {
-            LicenseSignalFilter.ALL -> hits
-            LicenseSignalFilter.CLEAR_SIGNAL_ONLY -> hits.filter { it.hasClearLicenseSignal }
-            LicenseSignalFilter.ALLOW_DERIVATIVES_ONLY -> hits.filter { !it.noDerivatives }
-        }
-    }
-
-    LazyColumn(
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = 16.dp)
-    ) {
-        item {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        run {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -941,7 +933,7 @@ private fun DiscoveryMobileTab(
             }
             Spacer(Modifier.height(8.dp))
         }
-        item {
+        run {
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onQueryChange,
@@ -1047,7 +1039,7 @@ private fun DiscoveryMobileTab(
 
         val failedOutcomes = outcomes.filter { !it.ok }
         if (failedOutcomes.isNotEmpty()) {
-            item {
+            run {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = NtWarnSurface),
                     border = BorderStroke(1.dp, NtAccent)
@@ -1062,65 +1054,6 @@ private fun DiscoveryMobileTab(
             }
         }
 
-        items(visibleHits, key = { it.externalKey }) { hit ->
-            Card(
-                colors = CardDefaults.cardColors(containerColor = NtSurface),
-                border = BorderStroke(1.dp, NtStroke),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(Modifier.padding(14.dp)) {
-                    Text(hit.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "${hit.sourceLabel} · ${hit.durationSeconds / 60} Min.",
-                        fontSize = 12.sp,
-                        color = NtMuted
-                    )
-                    Text(
-                        text = when {
-                            hit.discoveryOnly -> "Status: Discovery-only (für Sendung gesperrt)"
-                            hit.hasClearLicenseSignal -> "Lizenzsignal: ${hit.licenseName.ifBlank { "CC / PD erkannt" }} · manuelle Prüfung nötig"
-                            else -> "Lizenzhinweis: ${hit.licenseName.ifBlank { "Unklar — Link/Rechte prüfen" }}"
-                        },
-                        fontSize = 12.sp,
-                        color = when {
-                            hit.discoveryOnly -> NtDangerText
-                            hit.hasClearLicenseSignal -> NtSuccess
-                            else -> NtWarn
-                        }
-                    )
-                    if (hit.safeStreamWarning.isNotBlank()) {
-                        Text(
-                            text = hit.safeStreamWarning,
-                            fontSize = 12.sp,
-                            color = NtWarnSoft,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!hit.discoveryOnly) {
-                            Button(
-                                onClick = { onStageHit(hit) },
-                                enabled = !hit.alreadyStagedOrRejected,
-                                modifier = Modifier.heightIn(min = 44.dp)
-                            ) {
-                                Text(
-                                    text = if (hit.alreadyStagedOrRejected) "Übernommen" else "Zur Prüfung",
-                                    maxLines = 1
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { onRejectHit(hit) },
-                                modifier = Modifier.heightIn(min = 44.dp)
-                            ) {
-                                Text("Ausschließen", maxLines = 1)
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1141,7 +1074,8 @@ private fun ReviewMobileTab(
     onSaveApproval: (MediaItem) -> Unit,
     onSetTopic: (MediaItem, String) -> Unit,
     onAddToSendList: (MediaItem) -> Unit,
-    onDelete: (MediaItem) -> Unit
+    onDelete: (MediaItem) -> Unit,
+    header: @Composable () -> Unit = {}
 ) {
     val filtered = remember(items, filter, searchText) {
         items.filter { item ->
@@ -1161,6 +1095,7 @@ private fun ReviewMobileTab(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(bottom = 16.dp)
     ) {
+        item { header() }
         item {
             OutlinedTextField(
                 value = searchText,

@@ -21,8 +21,10 @@ import java.nio.charset.StandardCharsets
 /** Android equivalents of the project's discovery adapters. Every result remains a blocked candidate. */
 class DiscoveryAdapters {
     val surpriseTopics = listOf(
+        // Weltraum nur noch einmal drin (früher space/moon/rocket/mars/earth → zu viel Weltraum).
         "space", "ocean", "nature", "history", "animation", "science", "documentary",
-        "moon", "rocket", "mars", "earth", "weather", "volcano", "city", "train", "car", "airplane",
+        "weather", "volcano", "city", "train", "car", "airplane", "railroad", "farming", "fashion",
+        "sailing", "circus", "theater", "comedy", "school", "family", "work", "advertising",
         "industry", "factory", "food", "cooking", "travel", "music", "dance", "sport", "education",
         "technology", "computer", "robot", "medicine", "animals", "birds", "sea", "desert", "winter",
         "newsreel", "1950s", "1960s", "cartoon", "film", "experiment", "physics", "chemistry", "art"
@@ -314,9 +316,23 @@ class DiscoveryAdapters {
                 if (!uuid.matches(Regex("[0-9a-fA-F-]{36}")) || duration !in 1200..9000 || summary.optBoolean("isLive")) continue
                 val detail = runCatching { getJson("$host/api/v1/videos/${enc(uuid)}") }.getOrNull() ?: continue
                 val files = detail.optJSONArray("files") ?: continue
-                val file = (0 until files.length()).mapNotNull { files.optJSONObject(it) }.firstOrNull { f ->
-                    RightsGate.isSafeMediaUrl(ProviderId.PEERTUBE, f.optString("fileUrl").ifBlank { f.optString("fileDownloadUrl") })
-                } ?: continue
+                // Manche Instanzen haben nur HLS-Streams (keine Einzeldateien) → dann auch dort nach MP4 schauen.
+                val allFiles = (0 until files.length()).mapNotNull { files.optJSONObject(it) } +
+                    (detail.optJSONArray("streamingPlaylists")?.let { pls ->
+                        (0 until pls.length()).flatMap { i ->
+                            val pf = pls.optJSONObject(i)?.optJSONArray("files") ?: return@flatMap emptyList()
+                            (0 until pf.length()).mapNotNull { pf.optJSONObject(it) }
+                        }
+                    } ?: emptyList())
+                val playable = allFiles.filter { f ->
+                    RightsGate.isSafeMediaUrl(ProviderId.PEERTUBE, f.optString("fileUrl").ifBlank { f.optString("fileDownloadUrl") }) &&
+                        f.optJSONObject("resolution")?.optInt("id", 1) != 0 // 0 = nur Ton
+                }
+                fun res(f: JSONObject) = f.optJSONObject("resolution")?.optInt("id", 0) ?: 0
+                // Höchstens 720p: 1080p/4K-Dateien ruckelten oder ließen sich auf dem Handy oft gar nicht abspielen.
+                val file = playable.filter { res(it) in 1..720 }.maxByOrNull { res(it) }
+                    ?: playable.minByOrNull { res(it).takeIf { r -> r > 0 } ?: Int.MAX_VALUE }
+                    ?: continue
                 val media = file.optString("fileUrl").ifBlank { file.optString("fileDownloadUrl") }
                 val license = detail.optJSONObject("licence") ?: summary.optJSONObject("licence") ?: JSONObject()
                 val licenseIdNum = license.optInt("id", -1)
@@ -375,6 +391,8 @@ class DiscoveryAdapters {
                 val metaUrl = hrefs.firstOrNull { it.endsWith("/metadata.json", true) }
                 if (metaUrl != null) duration = runCatching { nasaDuration(getJson(metaUrl)) }.getOrDefault(0L)
             }
+            // Wie bei allen Quellen: nur Sendungen ab 20 Min. (NASA lieferte fast nur 1–5-Min.-Clips → viel kurzer Weltraum-Inhalt).
+            if (duration !in 20L * 60..150L * 60) continue
             val center = clean(data.optString("center"))
             results += DiscoveryHit(
                 externalKey = "nasa:$id", title = clean(data.optString("title")).ifBlank { id }, provider = ProviderId.NASA,
