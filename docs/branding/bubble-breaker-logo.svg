@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 140" width="1040" height="280">
+  <rect width="520" height="140" rx="18" fill="#0D1220"/>
+  <g transform="translate(70,70)">
+    <!-- Blase mit Bruchstelle oben rechts (Bogen von 75° bis 375°... ) -->
+    <path d="M 31.8 -31.8 A 45 45 0 1 1 11.6 -43.5" fill="none" stroke="#C8FA72" stroke-width="7" stroke-linecap="round"/>
+    <!-- Splitter -->
+    <path d="M 26 -52 l 8 -7 l 2 9 z" fill="#C8FA72"/>
+    <path d="M 44 -44 l 10 -2 l -4 8 z" fill="#C8FA72"/>
+    <path d="M 13 -60 l 4 -8 l 4 7 z" fill="#C8FA72"/>
+    <!-- Play -->
+    <path d="M -12 -20 L 24 0 L -12 20 Z" fill="#C8FA72" stroke="#C8FA72" stroke-width="6" stroke-linejoin="round"/>
+  </g>
+  <text x="140" y="68" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="40" fill="#FFFFFF" letter-spacing="2">BUBBLE</text>
+  <text x="140" y="108" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="40" fill="#C8FA72" letter-spacing="2">BREAKER</text>
+</svg>

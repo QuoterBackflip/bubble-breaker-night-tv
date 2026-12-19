@@ -87,22 +87,69 @@ object LiveOverlayRenderer {
         val head = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(200, 250, 114); textSize = 20f; typeface = Typeface.DEFAULT_BOLD }
         val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 30f; typeface = Typeface.DEFAULT_BOLD }
         val line = TextUtils.ellipsize("Willkommen, $name!", body, 520f, TextUtils.TruncateAt.END).toString()
-        val width = maxOf(body.measureText(line), head.measureText("NEU IM NIGHT-TV")) + 2 * pad
+        val width = maxOf(body.measureText(line), head.measureText("NEU BEI BUBBLE BREAKER")) + 2 * pad
         val height = 84f
         val right = W - MARGIN
         val bottom = H - MARGIN - 110f
         canvas.drawRoundRect(RectF(right - width, bottom - height, right, bottom), 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 0, 0, 0) })
         canvas.drawRect(right - width, bottom - height, right - width + 6f, bottom, Paint().apply { color = Color.rgb(200, 250, 114) })
-        canvas.drawText("NEU IM NIGHT-TV", right - width + pad, bottom - height + pad + 18f, head)
+        canvas.drawText("NEU BEI BUBBLE BREAKER", right - width + pad, bottom - height + pad + 18f, head)
         canvas.drawText(line, right - width + pad, bottom - pad, body)
     }
 
     private const val POLL_W = 400f
 
+    /**
+     * Senderlogo „Bubble Breaker“: eine Blase, die oben rechts aufbricht (Splitter fliegen raus), innen ein Play-Zeichen.
+     * Wird direkt gezeichnet (kein Bild nötig), damit es in jeder Größe scharf ist. Mittelpunkt [cx]/[cy], Radius [r].
+     */
+    fun drawLogo(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int = Color.rgb(200, 250, 114)) {
+        val k = r / 45f
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color; style = Paint.Style.STROKE; strokeWidth = 7f * k; strokeCap = Paint.Cap.ROUND
+        }
+        canvas.drawArc(RectF(cx - r, cy - r, cx + r, cy + r), -45f, 330f, false, stroke)
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.FILL }
+        fun tri(vararg p: Float) {
+            val path = android.graphics.Path()
+            path.moveTo(cx + p[0] * k, cy + p[1] * k)
+            path.lineTo(cx + p[2] * k, cy + p[3] * k)
+            path.lineTo(cx + p[4] * k, cy + p[5] * k)
+            path.close()
+            canvas.drawPath(path, fill)
+        }
+        // Splitter an der Bruchstelle
+        tri(26f, -52f, 34f, -59f, 36f, -50f)
+        tri(44f, -44f, 54f, -46f, 50f, -38f)
+        tri(13f, -60f, 17f, -68f, 21f, -61f)
+        // Play-Zeichen (mit runden Ecken)
+        val play = android.graphics.Path().apply {
+            moveTo(cx - 12f * k, cy - 20f * k); lineTo(cx + 24f * k, cy); lineTo(cx - 12f * k, cy + 20f * k); close()
+        }
+        canvas.drawPath(play, fill)
+        canvas.drawPath(play, Paint(fill).apply { style = Paint.Style.STROKE; strokeWidth = 6f * k; strokeJoin = Paint.Join.ROUND })
+    }
+
+    /** Logo + Schriftzug „BUBBLE / BREAKER“ zweizeilig. Gibt die Breite zurück. */
+    fun drawLogoLockup(canvas: Canvas, left: Float, top: Float, height: Float): Float {
+        val r = height * 0.36f
+        val cx = left + r + height * 0.08f
+        val cy = top + height / 2f + height * 0.04f
+        drawLogo(canvas, cx, cy, r)
+        val textSize = height * 0.34f
+        val white = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; this.textSize = textSize; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); letterSpacing = 0.05f }
+        val lime = TextPaint(white).apply { color = Color.rgb(200, 250, 114) }
+        val tx = cx + r + height * 0.22f
+        canvas.drawText("BUBBLE", tx, top + height * 0.47f, white)
+        canvas.drawText("BREAKER", tx, top + height * 0.86f, lime)
+        return tx + maxOf(white.measureText("BUBBLE"), lime.measureText("BREAKER")) - left
+    }
+
+    private const val LOGO_H = 58f
+
     private fun drawStation(canvas: Canvas, station: StationView) {
         val pad = 14f
         val lime = Color.rgb(200, 250, 114)
-        val brand = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = lime; textSize = 26f; typeface = Typeface.DEFAULT_BOLD }
         val live = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 18f; typeface = Typeface.DEFAULT_BOLD }
         val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 19f }
         val small = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(203, 213, 225); textSize = 17f }
@@ -116,17 +163,17 @@ object LiveOverlayRenderer {
             topicLine to body,
             "Du wählst das nächste Thema im Chat" to small
         )
-        val height = pad + 28f + lines.size * 26f + pad - 4f
+        val height = 8f + LOGO_H + 2f + lines.size * 26f + pad - 4f
         val right = W - MARGIN
         val left = right - POLL_W
         val top = MARGIN
         canvas.drawRoundRect(RectF(left, top, right, top + height), 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(175, 0, 0, 0) })
         canvas.drawRect(left, top, left + 6f, top + height, Paint().apply { color = lime })
-        var y = top + pad + 24f
-        canvas.drawText("NIGHT·TV", left + pad + 6f, y, brand)
+        val logoW = drawLogoLockup(canvas, left + pad + 4f, top + 8f, LOGO_H)
         val tag = "● 24/7"
         live.color = Color.rgb(248, 113, 113)
-        canvas.drawText(tag, left + pad + 6f + brand.measureText("NIGHT·TV") + 14f, y - 3f, live)
+        canvas.drawText(tag, left + pad + 4f + logoW + 16f, top + 8f + LOGO_H * 0.62f, live)
+        var y = top + 8f + LOGO_H + 2f
         lines.forEach { (text, paint) ->
             y += 26f
             canvas.drawText(text, left + pad + 6f, y, paint)
@@ -178,6 +225,7 @@ object LiveOverlayRenderer {
         val topics = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(200, 250, 114); textSize = 34f; textAlign = Paint.Align.CENTER
         }
+        drawLogo(canvas, W / 2f, H / 2f - 150f, 54f)
         canvas.drawText("Blase gebrochen", W / 2f, H / 2f - 40f, headline)
         val line = TextUtils.ellipsize("$fromTopic → $toTopic", topics, W - 2 * MARGIN, TextUtils.TruncateAt.END).toString()
         canvas.drawText(line, W / 2f, H / 2f + 30f, topics)
@@ -190,8 +238,14 @@ object LiveOverlayRenderer {
         val bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(Color.rgb(13, 18, 32))
+        // Senderlogo groß in der Mitte, Meldung darunter.
+        val lockH = 120f
+        val probe = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        val lockW = drawLogoLockup(Canvas(probe), 0f, 0f, lockH)
+        probe.recycle()
+        drawLogoLockup(canvas, (W - lockW) / 2f, H / 2f - lockH - 30f, lockH)
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 40f; textAlign = Paint.Align.CENTER }
-        canvas.drawText(message, W / 2f, H / 2f, paint)
+        canvas.drawText(message, W / 2f, H / 2f + 60f, paint)
         return bitmap
     }
 
