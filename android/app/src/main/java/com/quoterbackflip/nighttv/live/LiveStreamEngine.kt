@@ -511,7 +511,8 @@ object LiveStreamEngine {
         val p = poll?.takeIf { it.options.isNotEmpty() }
         val view = p?.let { LiveOverlayRenderer.PollView(it.options.map { o -> o.title }, it.counts, it.skipCount, 0 /* !skip wird nicht im Bild beworben */, pollNote, heading = "Nächstes Thema?") }
         val reaction = reactionText?.takeIf { !titleVisible && System.currentTimeMillis() < reactionUntil }
-        showOverlay(LiveOverlayRenderer.clipOverlay(if (titleVisible) clipTitle else null, clipLowerThird, view, greetingName, bannerText(), reaction))
+        val station = LiveOverlayRenderer.StationView(blockTopic, playedInBlock.size.coerceAtLeast(1), if (blockTopic.isNotBlank()) ProgramPlanner.BLOCK_SIZE else 0)
+        showOverlay(LiveOverlayRenderer.clipOverlay(if (titleVisible) clipTitle else null, clipLowerThird, view, greetingName, bannerText(), reaction, station))
         val all = poll
         _status.value = _status.value.copy(
             pollLine = buildString {

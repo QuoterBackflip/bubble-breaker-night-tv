@@ -24,10 +24,15 @@ object LiveOverlayRenderer {
     /** Stand der Zuschauer-Abstimmung für die Einblendung oben rechts. */
     data class PollView(val titles: List<String>, val counts: List<Int>, val skipCount: Int, val skipNeeded: Int, val note: String = "", val heading: String = "Was kommt als Nächstes?")
 
-    fun clipOverlay(title: String?, lowerThird: String?, poll: PollView? = null, greeting: String? = null, banner: String? = null, reaction: String? = null): Bitmap {
+    /** Feste Sender-Ecke oben rechts: Wer neu reinklickt, sieht sofort, was das hier ist und dass er mitbestimmt. */
+    data class StationView(val topic: String, val position: Int, val blockSize: Int)
+
+    fun clipOverlay(title: String?, lowerThird: String?, poll: PollView? = null, greeting: String? = null, banner: String? = null, reaction: String? = null, station: StationView? = null): Bitmap {
         val bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        if (!title.isNullOrBlank()) drawBox(canvas, title, 34f, top = MARGIN, fromBottom = false, maxLines = 2, bold = true, maxBoxWidth = if (poll != null) W - 2 * MARGIN - POLL_W - 20f else null)
+        // Während einer Abstimmung steht dort die Wahl (die erklärt das Mitmachen selbst).
+        if (station != null && (poll == null || poll.titles.isEmpty())) drawStation(canvas, station)
+        if (!title.isNullOrBlank()) drawBox(canvas, title, 34f, top = MARGIN, fromBottom = false, maxLines = 2, bold = true, maxBoxWidth = if (poll != null || station != null) W - 2 * MARGIN - POLL_W - 20f else null)
         if (!lowerThird.isNullOrBlank()) drawBox(canvas, lowerThird, 22f, top = MARGIN, fromBottom = true, maxLines = 2, bold = false)
         if (poll != null && poll.titles.isNotEmpty()) drawPoll(canvas, poll)
         if (!greeting.isNullOrBlank()) drawGreeting(canvas, greeting)
@@ -93,6 +98,40 @@ object LiveOverlayRenderer {
     }
 
     private const val POLL_W = 400f
+
+    private fun drawStation(canvas: Canvas, station: StationView) {
+        val pad = 14f
+        val lime = Color.rgb(200, 250, 114)
+        val brand = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = lime; textSize = 26f; typeface = Typeface.DEFAULT_BOLD }
+        val live = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 18f; typeface = Typeface.DEFAULT_BOLD }
+        val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 19f }
+        val small = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(203, 213, 225); textSize = 17f }
+        val maxText = POLL_W - 2 * pad - 6f
+        val topicLine = TextUtils.ellipsize(
+            if (station.topic.isNotBlank()) "Jetzt: ${station.topic}" + (if (station.blockSize > 0) " · ${station.position}/${station.blockSize}" else "") else "Jetzt: Zufallsprogramm",
+            body, maxText, TextUtils.TruncateAt.END
+        ).toString()
+        val lines = listOf(
+            "Alte Filme & Dokus rund um die Uhr" to small,
+            topicLine to body,
+            "Du wählst das nächste Thema im Chat" to small
+        )
+        val height = pad + 28f + lines.size * 26f + pad - 4f
+        val right = W - MARGIN
+        val left = right - POLL_W
+        val top = MARGIN
+        canvas.drawRoundRect(RectF(left, top, right, top + height), 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(175, 0, 0, 0) })
+        canvas.drawRect(left, top, left + 6f, top + height, Paint().apply { color = lime })
+        var y = top + pad + 24f
+        canvas.drawText("NIGHT·TV", left + pad + 6f, y, brand)
+        val tag = "● 24/7"
+        live.color = Color.rgb(248, 113, 113)
+        canvas.drawText(tag, left + pad + 6f + brand.measureText("NIGHT·TV") + 14f, y - 3f, live)
+        lines.forEach { (text, paint) ->
+            y += 26f
+            canvas.drawText(text, left + pad + 6f, y, paint)
+        }
+    }
 
     private fun drawPoll(canvas: Canvas, poll: PollView) {
         val pad = 14f
