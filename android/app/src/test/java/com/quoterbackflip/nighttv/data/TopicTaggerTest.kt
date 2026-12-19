@@ -20,8 +20,18 @@ class TopicTaggerTest {
     }
 
     @Test
-    fun unknownFallsBackToSearchTerm() {
-        assertEquals("xyz", TopicTagger.guessTopic("Untitled", "", "xyz"))
+    fun searchTermAloneNeverDecides() {
+        assertEquals("Gemischt", TopicTagger.guessTopic("Untitled", "", "medicine"))
+    }
+
+    @Test
+    fun reichFilmIsHistoryNotMedicine() {
+        assertEquals("Geschichte", TopicTagger.guessTopic("Das Deutsche Reich 1936", "Aufnahmen aus dem Reichstag", "medicine"))
+    }
+
+    @Test
+    fun weakDescriptionHitLosesToTitle() {
+        assertEquals("Geschichte", TopicTagger.guessTopic("Kaiser Wilhelm in Berlin", "Gesundheit, Körper und Hygiene des Volkes", "health"))
     }
 
     @Test

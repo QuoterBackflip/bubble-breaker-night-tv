@@ -142,6 +142,7 @@ object LiveStreamEngine {
     private var reactionSettings: ReactionSettings? = null
     private var reactionStore: ReactionSettingsStore? = null
     private var reactionText: String? = null
+    private var reactionLabel: String = ReactionBot.Style.DAMALS_HEUTE.label
     private var reactionUntil = 0L
     private var nextReactionAt = 0L
     private var reactionInFlight = false
@@ -514,7 +515,7 @@ object LiveStreamEngine {
         val view = p?.let { LiveOverlayRenderer.PollView(it.options.map { o -> o.title }, it.counts, it.skipCount, 0 /* !skip wird nicht im Bild beworben */, pollNote, heading = "Nächstes Thema?") }
         val reaction = reactionText?.takeIf { !titleVisible && System.currentTimeMillis() < reactionUntil }
         val station = LiveOverlayRenderer.StationView(blockTopic, playedInBlock.size.coerceAtLeast(1), if (blockTopic.isNotBlank()) ProgramPlanner.BLOCK_SIZE else 0)
-        showOverlay(LiveOverlayRenderer.clipOverlay(if (titleVisible) clipTitle else null, clipLowerThird, view, greetingName, bannerText(), reaction, station))
+        showOverlay(LiveOverlayRenderer.clipOverlay(if (titleVisible) clipTitle else null, clipLowerThird, view, greetingName, bannerText(), reaction, station, reactionLabel))
         val all = poll
         _status.value = _status.value.copy(
             pollLine = buildString {
@@ -621,7 +622,8 @@ object LiveStreamEngine {
         val clipId = item.id
         reactionInFlight = true
         store.countRequest()
-        ReactionBot.request(settings, info, reactionsForClip.takeLast(4), wav, askChat) { result ->
+        val style = ReactionBot.Style.forIndex(reactionCount)
+        ReactionBot.request(settings, info, reactionsForClip.takeLast(4), wav, askChat, style) { result ->
             if (token != generation) return@request
             reactionInFlight = false
             val after = System.currentTimeMillis()
@@ -631,8 +633,9 @@ object LiveStreamEngine {
                 reactionCount += 1
                 reactionsForClip += text
                 reactionText = text
+                reactionLabel = if (askChat) ReactionBot.CHAT_LABEL else style.label
                 reactionUntil = after + REACTION_SHOW_MS
-                appendLog("Kommentar: $text")
+                appendLog("Kommentar (${reactionLabel.lowercase()}): $text")
                 renderClipOverlay()
             }.onFailure {
                 // Bei Fehlern länger warten, damit nichts unnötig Kontingent frisst.

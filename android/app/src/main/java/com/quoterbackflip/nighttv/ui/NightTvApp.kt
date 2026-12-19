@@ -292,6 +292,26 @@ fun NightTvApp() {
     }
 
 
+    // Einmalig (Themen-Regeln v2): Videos neu einordnen, deren Thema nur vom Suchbegriff kam.
+    // Beispiel: Film über das Deutsche Reich lief unter „Medizin & Körper“. Nur ändern, wenn der Titel klar ein anderes Thema zeigt.
+    LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences("ui_prefs", android.content.Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("retagV2", false)) {
+            var changed = 0
+            val next = catalog.map { item ->
+                if (item.wishBy.isNotBlank()) return@map item
+                val guess = com.quoterbackflip.nighttv.data.TopicTagger.guessTopic(item.title, item.safeStreamNote, "")
+                if (guess == com.quoterbackflip.nighttv.live.ProgramPlanner.FALLBACK_TOPIC || com.quoterbackflip.nighttv.live.ProgramPlanner.sameTopic(guess, item.genre)) item
+                else { changed += 1; item.copy(genre = com.quoterbackflip.nighttv.live.ProgramPlanner.normalizeTopic(guess)) }
+            }
+            if (changed > 0) {
+                persistCatalog(next)
+                statusMessage = "$changed Videos neu einem Thema zugeordnet (genauere Erkennung)."
+            }
+            prefs.edit().putBoolean("retagV2", true).apply()
+        }
+    }
+
     // ---- Auto-Vorrat: sucht im Hintergrund (solange die App läuft) neue Kandidaten ----
     val uiPrefs = remember(context) { context.getSharedPreferences("ui_prefs", android.content.Context.MODE_PRIVATE) }
     var autoRefill by remember { mutableStateOf(uiPrefs.getBoolean("autoRefill", false)) }

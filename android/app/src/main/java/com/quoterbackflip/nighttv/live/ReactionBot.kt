@@ -87,23 +87,42 @@ object ReactionBot {
             .build()
     }
 
+    /**
+     * Kommentar-Arten – sie wechseln sich ab, damit der Bot nicht immer nur „damals & heute“ sagt.
+     * [label] erscheint klein über dem Kommentar im Bild.
+     */
+    enum class Style(val label: String, val instruction: String) {
+        DAMALS_HEUTE("DAMALS & HEUTE", "Art: Damals & heute. Was zeigt das Video über die Gesellschaft seiner Zeit (Rollenbilder, Familie, Arbeit, Umgangsformen, Technik im Alltag) – und wie ist das heute?"),
+        HINTERGRUND("HINTERGRUND", "Art: Hintergrund. Ordne ein, was für eine Art Film das ist und wozu solche Filme damals gemacht und gezeigt wurden (Kino, Schule, Werbung, Wochenschau, Fernsehen). Nur sicheres Allgemeinwissen."),
+        ACHTET_MAL("ACHTET MAL AUF …", "Art: Hinschauen. Lenk den Blick der Zuschauer auf etwas, worauf man in so einem Film achten kann: Mode, Sprache, Musik, Tonfall, Kameraarbeit, Technik. Nur Dinge, die zu Titel und Ton plausibel passen."),
+        AUGENZWINKERN("AUGENZWINKERN", "Art: Augenzwinkern. Eine freundliche, humorvolle Beobachtung zum Video – witzig, aber nie spöttisch über Menschen."),
+        ZEITREISE("ZEITREISE", "Art: Zeitreise. Versetz dich in einen Zuschauer von damals: Wie hätte er diesen Film erlebt, was wäre ihm neu oder selbstverständlich gewesen?");
+
+        companion object {
+            /** Reihum, damit jede Art drankommt. */
+            fun forIndex(i: Int): Style = entries[Math.floorMod(i, entries.size)]
+        }
+    }
+
+    const val CHAT_LABEL = "FRAGE AN DEN CHAT"
+
     const val SYSTEM_PROMPT =
-        "Du kommentierst für NIGHT·TV, einen deutschen 24/7-Livestream mit alten, gemeinfreien Filmen und Aufnahmen " +
+        "Du kommentierst für Bubble Breaker, einen deutschen 24/7-Livestream mit alten, gemeinfreien Filmen und Aufnahmen " +
             "(Sitcoms, Wochenschauen, Lehrfilme, NASA-Aufnahmen, Werbung, Musik, Dokus). Deine Kommentare erscheinen als kurze Einblendung im Bild.\n" +
-            "Deine Brille: Was zeigt dieses Video über die Gesellschaft seiner Zeit – Rollenbilder, Familie, Arbeit, Humor, " +
-            "Technik im Alltag, Umgangsformen, wer gezeigt wird und wer fehlt – und wie ist das heute? " +
-            "Such dir den Aspekt, der zu genau diesem Video passt: bei Comedy, worüber gelacht wird und warum; " +
-            "bei Lehrfilmen, was damals als richtig galt; bei Wochenschauen, wie berichtet wird; bei Technik, was sie im Alltag verändert hat.\n" +
+            "Jede Anfrage nennt eine Kommentar-Art – halte dich an diese Art und such dir den Aspekt, der zu genau diesem Video passt.\n" +
+            "Worum es im Video geht, entnimmst du dem Titel und dem Tonausschnitt. Der Programm-Block ist nur eine grobe, automatische Einordnung " +
+            "und kann falsch sein – passt er nicht zum Titel, ignoriere ihn.\n" +
             "Regeln: Deutsch. 1 bis 2 Sätze, höchstens 200 Zeichen. Kein Markdown, keine Anführungszeichen, keine Hashtags, keine Emojis. " +
             "Sachlich und neugierig: vergleichen statt werten, nicht belehren, nicht moralisieren, keine Tagespolitik. " +
             "Nichts erfinden: keine genauen Zahlen, Jahreszahlen, Namen oder Handlungsdetails, die du nicht sicher weißt oder im Tonausschnitt hörst. " +
             "Kennst du das konkrete Video nicht, ordne Genre und Epoche ein. Wiederhole keine früheren Kommentare."
 
     /** Baut die Anfrage für den nächsten Kommentar (ohne Android – per Unit-Test prüfbar). */
-    fun buildUserPrompt(info: ClipInfo, previous: List<String>, hasAudio: Boolean, askChat: Boolean): String = buildString {
+    fun buildUserPrompt(info: ClipInfo, previous: List<String>, hasAudio: Boolean, askChat: Boolean, style: Style = Style.DAMALS_HEUTE): String = buildString {
         appendLine("Video: ${info.title}")
         if (info.source.isNotBlank()) appendLine("Quelle: ${info.source}")
-        if (info.topic.isNotBlank()) appendLine("Thema im Programm: ${info.topic}")
+        if (info.topic.isNotBlank()) appendLine("Programm-Block (nur grobe Einordnung, kann falsch sein): ${info.topic}")
+        appendLine(style.instruction)
         if (info.durationMs > 0) appendLine("Stelle: ${mmss(info.positionMs)} von ${mmss(info.durationMs)}")
         if (previous.isNotEmpty()) {
             appendLine("Schon gesagt zu diesem Video:")
@@ -130,8 +149,8 @@ object ReactionBot {
     }
 
     /** Anfrage im Hintergrund; das Ergebnis kommt auf dem Main-Thread. */
-    fun request(settings: ReactionSettings, info: ClipInfo, previous: List<String>, wav: ByteArray?, askChat: Boolean, done: (Result<String>) -> Unit) {
-        val prompt = buildUserPrompt(info, previous, wav != null, askChat)
+    fun request(settings: ReactionSettings, info: ClipInfo, previous: List<String>, wav: ByteArray?, askChat: Boolean, style: Style = Style.DAMALS_HEUTE, done: (Result<String>) -> Unit) {
+        val prompt = buildUserPrompt(info, previous, wav != null, askChat, style)
         Thread {
             val result = runCatching {
                 val first = call(settings, prompt, wav, withThinkingLevel = true)

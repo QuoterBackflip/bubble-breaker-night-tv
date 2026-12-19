@@ -27,7 +27,7 @@ object LiveOverlayRenderer {
     /** Feste Sender-Ecke oben rechts: Wer neu reinklickt, sieht sofort, was das hier ist und dass er mitbestimmt. */
     data class StationView(val topic: String, val position: Int, val blockSize: Int)
 
-    fun clipOverlay(title: String?, lowerThird: String?, poll: PollView? = null, greeting: String? = null, banner: String? = null, reaction: String? = null, station: StationView? = null): Bitmap {
+    fun clipOverlay(title: String?, lowerThird: String?, poll: PollView? = null, greeting: String? = null, banner: String? = null, reaction: String? = null, station: StationView? = null, reactionLabel: String = "DAMALS & HEUTE"): Bitmap {
         val bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         // Während einer Abstimmung steht dort die Wahl (die erklärt das Mitmachen selbst).
@@ -37,12 +37,12 @@ object LiveOverlayRenderer {
         if (poll != null && poll.titles.isNotEmpty()) drawPoll(canvas, poll)
         if (!greeting.isNullOrBlank()) drawGreeting(canvas, greeting)
         if (!banner.isNullOrBlank()) drawBanner(canvas, banner)
-        if (!reaction.isNullOrBlank()) drawReaction(canvas, reaction)
+        if (!reaction.isNullOrBlank()) drawReaction(canvas, reaction, reactionLabel)
         return bitmap
     }
 
     /** Kommentar des Reaktions-Bots oben links (der Titel ist dann schon ausgeblendet; rechts bleibt Platz für die Wahl). */
-    private fun drawReaction(canvas: Canvas, text: String) {
+    private fun drawReaction(canvas: Canvas, text: String, label: String) {
         val pad = 16f
         val maxBox = W - 2 * MARGIN - POLL_W - 20f
         val head = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(200, 250, 114); textSize = 18f; typeface = Typeface.DEFAULT_BOLD }
@@ -53,7 +53,6 @@ object LiveOverlayRenderer {
             .setEllipsize(TextUtils.TruncateAt.END)
             .setLineSpacing(4f, 1f)
             .build()
-        val label = "DAMALS & HEUTE"
         val textWidth = maxOf((0 until layout.lineCount).maxOf { layout.getLineWidth(it) }, head.measureText(label))
         val width = textWidth + 2 * pad + 6f
         val height = pad + 22f + 8f + layout.height + pad

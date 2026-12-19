@@ -18,7 +18,9 @@ object TopicTagger {
         "Medizin & Körper" to listOf("medic", "medizin", "health", "gesundheit", "doctor", "arzt", "hospital", "krankenhaus", "body", "körper", "nutrition", "ernährung", "hygiene"),
         "Verkehr & Reisen" to listOf("train", "zug", "railway", "eisenbahn", "car ", "auto ", "automobile", "highway", "autobahn", "airplane", "flugzeug", "aviation", "luftfahrt", "travel", "reise", "tourism", "tourismus", "traffic", "verkehr", "bicycle", "fahrrad"),
         "Städte & Leben" to listOf("city", "stadt", "town", "street", "straße", "people", "menschen", "family", "familie", "home", "house", "haus", "school", "schule", "work", "arbeit", "society", "gesellschaft"),
-        "Geschichte" to listOf("history", "geschichte", "historic", "histor", "war ", "krieg", "ancient", "antike", "medieval", "mittelalter", "century", "jahrhundert", "wwii", "world war", "weltkrieg", "1900", "1910", "1920", "1930", "1940"),
+        "Geschichte" to listOf("history", "geschichte", "historic", "histor", "war ", "krieg", "ancient", "antike", "medieval", "mittelalter", "century", "jahrhundert", "wwii", "world war", "weltkrieg", "1900", "1910", "1920", "1930", "1940",
+            "deutsches reich", "deutschen reich", "dritte reich", "drittes reich", "third reich", "reichstag", "kaiserreich", "kaiser", "weimar", "nazi", "hitler", "nationalsozial",
+            "empire", "imperial", "revolution", "soldat", "soldier", "army", "armee", "wehrmacht", "front ", "1914", "1918", "1933", "1945", "dynast", "könig", "king", "queen", "königin"),
         "Retro & Werbung" to listOf("advertis", "werbung", "commercial", "reklame", "prelinger", "1950", "1960", "1970", "vintage", "retro", "educational film", "lehrfilm", "newsreel", "wochenschau", "propaganda", "social guidance"),
         "Animation & Cartoon" to listOf("animation", "animated", "animiert", "cartoon", "zeichentrick", "anime", "stop motion", "trickfilm", "blender", "3d"),
         "Musik & Tanz" to listOf("music", "musik", "concert", "konzert", "song", "jazz", "orchestra", "orchester", "dance", "tanz", "band ", "piano", "klavier"),
@@ -40,21 +42,24 @@ object TopicTagger {
     }
 
     /**
-     * Bestes Thema für ein Video. Titel zählt doppelt, Suchbegriff einfach, Beschreibung einfach.
-     * Ohne Treffer bleibt der Suchbegriff das Thema (oder leer).
+     * Bestes Thema für ein Video. Titel zählt dreifach, Beschreibung einfach (höchstens 2 Treffer je Thema).
+     * Der Suchbegriff entscheidet NIE allein: Er gibt nur einen Bonus für Themen, die Titel/Beschreibung schon nahelegen.
+     * (Vorher landete z. B. ein Film über das Deutsche Reich unter „Medizin & Körper“, nur weil er bei der Suche
+     * nach „medicine“ auftauchte.) Ohne jeden Treffer: „Gemischt“.
      */
     fun guessTopic(title: String, description: String, searchTerm: String): String {
-        val fields = listOf(title to 2, searchTerm to 1, description.take(800) to 1)
+        fun norm(t: String) = " ${t.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ")} "
+        val t = norm(title); val d = norm(description.take(800)); val q = norm(searchTerm)
         var best: String? = null
         var bestScore = 0
         for ((topic, keywords) in topics) {
-            var score = 0
-            for ((field, weight) in fields) {
-                val text = " ${field.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ")} "
-                score += keywords.count { kw -> text.contains(" ${kw.trimEnd()}") } * weight
-            }
+            fun hits(text: String) = keywords.count { kw -> text.contains(" ${kw.trimEnd()}") }
+            val base = hits(t) * 3 + minOf(hits(d), 2)
+            if (base == 0) continue
+            val score = base + (if (hits(q) > 0) 1 else 0)
             if (score > bestScore) { best = topic; bestScore = score }
         }
-        return best ?: searchTerm.trim()
+        return best ?: com.quoterbackflip.nighttv.live.ProgramPlanner.FALLBACK_TOPIC
     }
+
 }
