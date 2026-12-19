@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 140" width="840" height="280">
+  <defs>
+    <clipPath id="a"><path d="M -100 -100 L 40 -100 L 18 -40 L 30 -22 L 4 4 L 16 22 L -12 46 L -30 100 L -100 100 Z"/></clipPath>
+    <clipPath id="b"><path d="M 40 -100 L 100 -100 L 100 100 L -30 100 L -12 46 L 16 22 L 4 4 L 30 -22 L 18 -40 Z"/></clipPath>
+    <g id="m">
+      <circle r="58" fill="none" stroke="#C8FA72" stroke-width="10"/>
+      <path d="M -36 -26 A 44 44 0 0 1 -14 -42" fill="none" stroke="#C8FA72" stroke-width="6" stroke-linecap="round" opacity="0.55"/>
+      <path d="M -14 -24 L 26 0 L -14 24 Z" fill="#C8FA72" stroke="#C8FA72" stroke-width="7" stroke-linejoin="round"/>
+    </g>
+  </defs>
+  <rect width="420" height="140" rx="20" fill="#0D1220"/>
+  <g transform="translate(72,70) scale(0.82)">
+    <g clip-path="url(#a)" transform="translate(-4,3)"><use href="#m"/></g>
+    <g clip-path="url(#b)" transform="translate(4,-3)"><use href="#m"/></g>
+  </g>
+  <text x="140" y="77" font-family="Arial, Helvetica, sans-serif" font-weight="600" font-size="19" fill="#94A3B8" letter-spacing="6">BUBBLE BREAKER</text>
+</svg>

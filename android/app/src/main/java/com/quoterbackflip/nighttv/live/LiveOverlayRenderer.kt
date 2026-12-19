@@ -99,50 +99,63 @@ object LiveOverlayRenderer {
 
     private const val POLL_W = 400f
 
+    // Zickzack-Bruchlinie (Einheiten wie im SVG, Radius des Rings = 58)
+    private val CRACK = floatArrayOf(40f, -100f, 18f, -40f, 30f, -22f, 4f, 4f, 16f, 22f, -12f, 46f, -30f, 100f)
+
     /**
-     * Senderlogo „Bubble Breaker“: eine Blase, die oben rechts aufbricht (Splitter fliegen raus), innen ein Play-Zeichen.
-     * Wird direkt gezeichnet (kein Bild nötig), damit es in jeder Größe scharf ist. Mittelpunkt [cx]/[cy], Radius [r].
+     * Senderlogo „Bubble Breaker“: ein Ring mit Play-Zeichen, entlang einer Zickzack-Linie zerbrochen –
+     * die zwei Hälften sind leicht gegeneinander versetzt („die Blase bricht“). Ohne Text, damit es als Zeichen wirkt.
+     * Direkt gezeichnet (kein Bild nötig), in jeder Größe scharf. Mittelpunkt [cx]/[cy], Außenradius [r].
      */
     fun drawLogo(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int = Color.rgb(200, 250, 114)) {
-        val k = r / 45f
-        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color; style = Paint.Style.STROKE; strokeWidth = 7f * k; strokeCap = Paint.Cap.ROUND
+        val k = r / 63f
+        fun crackHalf(left: Boolean): android.graphics.Path = android.graphics.Path().apply {
+            if (left) { moveTo(-100f, -100f) } else { moveTo(100f, -100f); lineTo(100f, 100f); lineTo(-30f, 100f) }
+            if (left) {
+                var i = 0
+                while (i < CRACK.size) { lineTo(CRACK[i], CRACK[i + 1]); i += 2 }
+                lineTo(-100f, 100f)
+            } else {
+                var i = CRACK.size - 2
+                while (i >= 0) { lineTo(CRACK[i], CRACK[i + 1]); i -= 2 }
+            }
+            close()
         }
-        canvas.drawArc(RectF(cx - r, cy - r, cx + r, cy + r), -45f, 330f, false, stroke)
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.FILL }
-        fun tri(vararg p: Float) {
-            val path = android.graphics.Path()
-            path.moveTo(cx + p[0] * k, cy + p[1] * k)
-            path.lineTo(cx + p[2] * k, cy + p[3] * k)
-            path.lineTo(cx + p[4] * k, cy + p[5] * k)
-            path.close()
-            canvas.drawPath(path, fill)
+        fun drawMark() {
+            val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.STROKE; strokeWidth = 10f }
+            canvas.drawCircle(0f, 0f, 58f, ring)
+            val shine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color; alpha = 140; style = Paint.Style.STROKE; strokeWidth = 6f; strokeCap = Paint.Cap.ROUND
+            }
+            canvas.drawArc(RectF(-44f, -44f, 44f, 44f), 216f, 36f, false, shine)
+            val play = android.graphics.Path().apply { moveTo(-14f, -24f); lineTo(26f, 0f); lineTo(-14f, 24f); close() }
+            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.FILL_AND_STROKE; strokeWidth = 7f; strokeJoin = Paint.Join.ROUND }
+            canvas.drawPath(play, fill)
         }
-        // Splitter an der Bruchstelle
-        tri(26f, -52f, 34f, -59f, 36f, -50f)
-        tri(44f, -44f, 54f, -46f, 50f, -38f)
-        tri(13f, -60f, 17f, -68f, 21f, -61f)
-        // Play-Zeichen (mit runden Ecken)
-        val play = android.graphics.Path().apply {
-            moveTo(cx - 12f * k, cy - 20f * k); lineTo(cx + 24f * k, cy); lineTo(cx - 12f * k, cy + 20f * k); close()
+        for ((left, dx, dy) in listOf(Triple(true, -4f, 3f), Triple(false, 4f, -3f))) {
+            canvas.save()
+            canvas.translate(cx, cy)
+            canvas.scale(k, k)
+            canvas.translate(dx, dy)
+            canvas.clipPath(crackHalf(left))
+            drawMark()
+            canvas.restore()
         }
-        canvas.drawPath(play, fill)
-        canvas.drawPath(play, Paint(fill).apply { style = Paint.Style.STROKE; strokeWidth = 6f * k; strokeJoin = Paint.Join.ROUND })
     }
 
-    /** Logo + Schriftzug „BUBBLE / BREAKER“ zweizeilig. Gibt die Breite zurück. */
+    /** Logo + dezenter Schriftzug „BUBBLE BREAKER“ (klein, grau, gesperrt) daneben. Gibt die Breite zurück. */
     fun drawLogoLockup(canvas: Canvas, left: Float, top: Float, height: Float): Float {
-        val r = height * 0.36f
-        val cx = left + r + height * 0.08f
-        val cy = top + height / 2f + height * 0.04f
+        val r = height * 0.46f
+        val cx = left + r
+        val cy = top + height / 2f
         drawLogo(canvas, cx, cy, r)
-        val textSize = height * 0.34f
-        val white = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; this.textSize = textSize; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); letterSpacing = 0.05f }
-        val lime = TextPaint(white).apply { color = Color.rgb(200, 250, 114) }
-        val tx = cx + r + height * 0.22f
-        canvas.drawText("BUBBLE", tx, top + height * 0.47f, white)
-        canvas.drawText("BREAKER", tx, top + height * 0.86f, lime)
-        return tx + maxOf(white.measureText("BUBBLE"), lime.measureText("BREAKER")) - left
+        val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(148, 163, 184); textSize = height * 0.22f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); letterSpacing = 0.3f
+        }
+        val tx = cx + r + height * 0.28f
+        canvas.drawText("BUBBLE BREAKER", tx, cy + text.textSize * 0.36f, text)
+        return tx + text.measureText("BUBBLE BREAKER") - left
     }
 
     private const val LOGO_H = 58f
@@ -172,7 +185,7 @@ object LiveOverlayRenderer {
         val logoW = drawLogoLockup(canvas, left + pad + 4f, top + 8f, LOGO_H)
         val tag = "● 24/7"
         live.color = Color.rgb(248, 113, 113)
-        canvas.drawText(tag, left + pad + 4f + logoW + 16f, top + 8f + LOGO_H * 0.62f, live)
+        canvas.drawText(tag, left + pad + 4f + logoW + 16f, top + 8f + LOGO_H * 0.5f + 6f, live)
         var y = top + 8f + LOGO_H + 2f
         lines.forEach { (text, paint) ->
             y += 26f
