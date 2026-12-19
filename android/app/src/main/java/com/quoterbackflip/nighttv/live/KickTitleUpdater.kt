@@ -37,7 +37,8 @@ class KickAuthStore(context: Context) {
         enabled = prefs.getBoolean("enabled", false),
         clientId = prefs.getString("clientId", "").orEmpty(),
         clientSecret = prefs.getString("clientSecret", null)?.let { crypto.decrypt(it) }.orEmpty(),
-        template = prefs.getString("template", KickTitleUpdater.DEFAULT_TEMPLATE).orEmpty().ifBlank { KickTitleUpdater.DEFAULT_TEMPLATE },
+        template = prefs.getString("template", KickTitleUpdater.DEFAULT_TEMPLATE).orEmpty().ifBlank { KickTitleUpdater.DEFAULT_TEMPLATE }
+            .let { if (it == KickTitleUpdater.OLD_DEFAULT_TEMPLATE) KickTitleUpdater.DEFAULT_TEMPLATE else it },
         accessToken = prefs.getString("accessToken", null)?.let { crypto.decrypt(it) }.orEmpty(),
         refreshToken = prefs.getString("refreshToken", null)?.let { crypto.decrypt(it) }.orEmpty(),
         expiresAtMs = prefs.getLong("expiresAtMs", 0L)
@@ -68,7 +69,9 @@ class KickAuthStore(context: Context) {
  */
 object KickTitleUpdater {
     const val REDIRECT_URI = "http://localhost/nighttv-callback"
-    const val DEFAULT_TEMPLATE = "Night-TV 24/7 · Jetzt: {thema}"
+    const val DEFAULT_TEMPLATE = "Bubble Breaker 24/7 · Jetzt: {thema} · Chat: !wunsch Thema · !skip · 1/2/3 wählt das nächste Thema"
+    /** Frühere Standard-Vorlage: wer sie nie geändert hat, bekommt automatisch die neue (mit Befehlen). */
+    const val OLD_DEFAULT_TEMPLATE = "Night-TV 24/7 · Jetzt: {thema}"
     private const val MIN_INTERVAL_MS = 2 * 60_000L
 
     private val main = Handler(Looper.getMainLooper())
