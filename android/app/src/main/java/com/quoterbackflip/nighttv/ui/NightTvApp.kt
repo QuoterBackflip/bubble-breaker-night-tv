@@ -373,16 +373,15 @@ fun NightTvApp() {
                     statusMessage = "$autoCount Videos automatisch für Kick freigegeben und in die Sendeliste gelegt."
                 }
             }
-            // Vom Chat aussortierte Videos (genug Stimmen, klar „flop“) endgültig entfernen: raus aus der Sendeliste
-            // und auf die Ablehnungsliste, damit die Suche sie nicht wieder vorschlägt.
+            // Vom Chat aussortierte Videos (genug Stimmen, klar „flop“) auf die Ruheliste schieben – nicht löschen.
+            // Dort (Tab Manager) kann man sie zurückholen oder endgültig löschen. Die Suche schlägt sie nicht neu vor.
             val removedIds = viewerStore.autoRemovedIds()
             if (removedIds.isNotEmpty()) {
-                val gone = catalog.filter { it.id in removedIds }
+                val gone = catalog.filter { it.id in removedIds && it.workflowArea == WorkflowArea.SEND_LIST }
                 if (gone.isNotEmpty()) {
-                    persistRejected(rejectedKeys + gone.map { it.externalKey })
-                    persistCatalog(catalog.filterNot { it.id in removedIds })
-                    diagnosticsLogger.log("AUTO_REMOVE", "Vom Chat aussortiert", gone.joinToString { it.title.take(40) })
-                    statusMessage = "${gone.size} schlecht bewertete(s) Video(s) automatisch gelöscht: " + gone.joinToString { "„${it.title.take(30)}“" }
+                    persistCatalog(catalog.map { if (it.id in removedIds && it.workflowArea == WorkflowArea.SEND_LIST) it.copy(workflowArea = WorkflowArea.ARCHIVE) else it })
+                    diagnosticsLogger.log("AUTO_REST", "Vom Chat auf die Ruheliste", gone.joinToString { it.title.take(40) })
+                    statusMessage = "${gone.size} schlecht bewertete(s) Video(s) auf die Ruheliste verschoben: " + gone.joinToString { "„${it.title.take(30)}“" }
                 }
                 viewerStore.clearAutoRemoved(removedIds)
             }
@@ -875,7 +874,22 @@ fun NightTvApp() {
                         approvedCount = sendPlaylist.size,
                         shuffleEnabled = shuffleEnabled,
                         showLowerThird = showLowerThirdOverlay,
-                        bumperEnabled = bumperEnabled
+                        bumperEnabled = bumperEnabled,
+                        managerExtra = {
+                            RestListPanel(
+                                items = catalog.filter { it.workflowArea == WorkflowArea.ARCHIVE },
+                                onRestore = { item ->
+                                    viewerStore.resetVotes(item.id)
+                                    persistCatalog(catalog.map { if (it.id == item.id) it.copy(workflowArea = WorkflowArea.SEND_LIST) else it })
+                                    statusMessage = "Zurück in der Sendeliste: ${item.title}"
+                                },
+                                onDelete = { item ->
+                                    persistRejected(rejectedKeys + item.externalKey)
+                                    persistCatalog(catalog.filterNot { it.id == item.id })
+                                    statusMessage = "Endgültig gelöscht: ${item.title}"
+                                }
+                            )
+                        }
                     )
 
                     else -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1954,3 +1968,31 @@ internal fun candidateFromHit(hit: DiscoveryHit): MediaItem = MediaItem(
 private const val AUTO_REFILL_TARGET = 60
 private const val AUTO_REFILL_INTERVAL_MS = 20L * 60_000L
 private const val PROVIDER_TIMEOUT_MS = 60_000L
+
+
+/** Ruheliste: Videos, die der Chat aussortiert hat. Laufen nicht mehr, sind aber nicht gelöscht. */
+@Composable
+private fun RestListPanel(items: List<MediaItem>, onRestore: (MediaItem) -> Unit, onDelete: (MediaItem) -> Unit) {
+    NtSectionTitle("Ruheliste (${items.size})")
+    Card(
+        colors = CardDefaults.cardColors(containerColor = NtSurface),
+        border = BorderStroke(1.dp, NtStroke),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (items.isEmpty()) {
+                Text("Leer. Bekommt ein Video mindestens 5 Stimmen und davon 60 % „flop“, wandert es automatisch hierher und läuft nicht mehr.", fontSize = 13.sp, color = NtMuted)
+            }
+            items.forEach { item ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(item.title, fontSize = 13.sp, maxLines = 2)
+                        Text(item.genre.ifBlank { "Gemischt" }, fontSize = 11.sp, color = NtMuted)
+                    }
+                    TextButton(onClick = { onRestore(item) }) { Text("Zurückholen") }
+                    TextButton(onClick = { onDelete(item) }) { Text("Löschen", color = NtDangerText) }
+                }
+            }
+        }
+    }
+}

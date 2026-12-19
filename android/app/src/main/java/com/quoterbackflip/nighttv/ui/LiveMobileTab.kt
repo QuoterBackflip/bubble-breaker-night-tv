@@ -79,7 +79,8 @@ fun LiveMobileTab(
     bumperEnabled: Boolean,
     onShuffleChange: (Boolean) -> Unit = {},
     onLowerThirdChange: (Boolean) -> Unit = {},
-    onBumperChange: (Boolean) -> Unit = {}
+    onBumperChange: (Boolean) -> Unit = {},
+    managerExtra: @Composable () -> Unit = {}
 ) {
     val context = LocalContext.current
     val store = remember(context) { LiveSettingsStore(context) }
@@ -809,6 +810,7 @@ fun LiveMobileTab(
 
                 NtSectionTitle("Bewertungen der Zuschauer")
                 ViewerRatingsPanel()
+                managerExtra()
             }
         }
     }

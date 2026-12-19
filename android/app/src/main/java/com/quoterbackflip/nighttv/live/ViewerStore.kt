@@ -72,6 +72,14 @@ class ViewerStore(context: Context) {
         return next
     }
 
+    /** Stimmen eines Videos zurücksetzen (z. B. wenn es von der Ruheliste zurück in die Sendeliste kommt). */
+    fun resetVotes(itemId: String) {
+        val all = itemVotes() - itemId
+        val o = JSONObject()
+        all.forEach { (k, v) -> o.put(k, org.json.JSONArray().put(v.first).put(v.second).put(v.third)) }
+        prefs.edit().putString("itemVotes", o.toString()).apply()
+    }
+
     /** Videos, die der Chat aussortiert hat – laufen nicht mehr, die App entfernt sie aus der Sendeliste. */
     fun autoRemovedIds(): Set<String> = prefs.getStringSet("autoRemovedIds", emptySet()).orEmpty().toSet()
     fun markAutoRemoved(itemId: String) = prefs.edit().putStringSet("autoRemovedIds", autoRemovedIds() + itemId).apply()
