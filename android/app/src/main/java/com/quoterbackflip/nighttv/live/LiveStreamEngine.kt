@@ -179,6 +179,8 @@ object LiveStreamEngine {
     }
     /** Für diesen Clip schon eine Umfrage gestartet? */
     private var ratingStartedFor: String? = null
+    /** Nächste Wiederholung der Umfrage im selben Video (alle 10 Min. nach Ende der letzten Runde). */
+    private var nextRatingAt = Long.MAX_VALUE
 
     fun start(
         context: Context,
@@ -675,6 +677,7 @@ object LiveStreamEngine {
     private fun finishRating() {
         val round = rating ?: return
         rating = null
+        nextRatingAt = System.currentTimeMillis() + RATING_REPEAT_MS
         if (round.votes.isEmpty()) return
         viewerStore?.addScore(round.itemId, round.topic, round.sum.coerceIn(-3, 3))
         appendLog("Umfrage „${round.title.take(40)}“: top ${round.count(1)} · neutral ${round.count(0)} · flop ${round.count(-1)}")
@@ -701,7 +704,9 @@ object LiveStreamEngine {
             rating?.let { if (now >= it.endsAt) { finishRating(); dirty = true } }
             // Umfrage starten: 3 Minuten nach Clipbeginn (bei kurzen Clips früher), nicht während der Themenwahl.
             val exoNow = player
-            if (inClip && rating == null && exoNow != null && ratingStartedFor != currentId && exoNow.duration > 0) {
+            // Lange Videos: Umfrage wiederholt sich (10 Min. Pause zwischen den Runden).
+            val ratingDue = ratingStartedFor != currentId || now >= nextRatingAt
+            if (inClip && rating == null && exoNow != null && ratingDue && exoNow.duration > 0) {
                 val startAt = minOf(RATING_START_MS, exoNow.duration / 4)
                 val remainingNow = exoNow.duration - exoNow.currentPosition
                 val topicVoteSoon = isLastOfBlock && remainingNow <= TOPIC_VOTE_MS + RATING_MS
@@ -709,6 +714,7 @@ object LiveStreamEngine {
                     val id = currentId
                     if (id != null) {
                         ratingStartedFor = id
+                        nextRatingAt = Long.MAX_VALUE
                         rating = RatingRound(id, lastTopic, clipTitle.orEmpty(), now + minOf(RATING_MS, remainingNow - 30_000))
                         appendLog("Umfrage gestartet: Wie findest du „${clipTitle.orEmpty().take(40)}“?")
                         dirty = true
@@ -1068,6 +1074,7 @@ object LiveStreamEngine {
     private const val FIRST_REACTION_DELAY_MS = 75_000L
     private const val RATING_MS = 5 * 60_000L
     private const val RATING_START_MS = 3 * 60_000L
+    private const val RATING_REPEAT_MS = 10 * 60_000L
     private const val UP_NEXT_MS = 60_000L
     private const val TOPIC_VOTE_MS = 10 * 60_000L
     /** ~12 s bei 30 Bildern + Ton pro Sekunde */
