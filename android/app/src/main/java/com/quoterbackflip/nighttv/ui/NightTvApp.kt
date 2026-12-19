@@ -373,6 +373,19 @@ fun NightTvApp() {
                     statusMessage = "$autoCount Videos automatisch für Kick freigegeben und in die Sendeliste gelegt."
                 }
             }
+            // Vom Chat aussortierte Videos (genug Stimmen, klar „flop“) endgültig entfernen: raus aus der Sendeliste
+            // und auf die Ablehnungsliste, damit die Suche sie nicht wieder vorschlägt.
+            val removedIds = viewerStore.autoRemovedIds()
+            if (removedIds.isNotEmpty()) {
+                val gone = catalog.filter { it.id in removedIds }
+                if (gone.isNotEmpty()) {
+                    persistRejected(rejectedKeys + gone.map { it.externalKey })
+                    persistCatalog(catalog.filterNot { it.id in removedIds })
+                    diagnosticsLogger.log("AUTO_REMOVE", "Vom Chat aussortiert", gone.joinToString { it.title.take(40) })
+                    statusMessage = "${gone.size} schlecht bewertete(s) Video(s) automatisch gelöscht: " + gone.joinToString { "„${it.title.take(30)}“" }
+                }
+                viewerStore.clearAutoRemoved(removedIds)
+            }
             val wish = viewerStore.wishes().firstOrNull()
             if (wish != null && searchJob == null && networkMonitor.isOnline()) {
                 wishInfo = "Suche Zuschauerwunsch „${wish.topic}“ von ${wish.user} …"

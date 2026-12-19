@@ -341,7 +341,9 @@ object LiveStreamEngine {
     private fun loadApproved(context: Context): List<MediaItem> {
         val twitch = destinations.any { it.id == LiveDestinationId.TWITCH }
         val kick = destinations.any { it.id == LiveDestinationId.KICK }
+        val removed = ViewerStore(context).autoRemovedIds()
         return AppDataStore(context).loadCatalog().filter {
+            it.id !in removed &&
             it.workflowArea == WorkflowArea.SEND_LIST && RightsGate.canPlay(it) &&
                 com.quoterbackflip.nighttv.data.ApprovalRules.allowedOn(it, twitch, kick)
         }
@@ -681,6 +683,12 @@ object LiveStreamEngine {
         if (round.votes.isEmpty()) return
         viewerStore?.addScore(round.itemId, round.topic, round.sum.coerceIn(-3, 3))
         appendLog("Umfrage „${round.title.take(40)}“: top ${round.count(1)} · neutral ${round.count(0)} · flop ${round.count(-1)}")
+        val store = viewerStore ?: return
+        val (top, neutral, flop) = store.addVotes(round.itemId, round.count(1), round.count(0), round.count(-1))
+        if (ViewerStore.shouldRemove(top, neutral, flop)) {
+            store.markAutoRemoved(round.itemId)
+            appendLog("Aussortiert vom Chat: „${round.title.take(40)}“ (insgesamt top $top · neutral $neutral · flop $flop) – läuft nicht mehr")
+        }
     }
 
     /**
