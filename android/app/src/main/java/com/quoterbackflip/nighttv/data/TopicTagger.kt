@@ -42,7 +42,7 @@ object TopicTagger {
     }
 
     /**
-     * Bestes Thema für ein Video. Titel zählt dreifach, Beschreibung einfach (höchstens 2 Treffer je Thema).
+     * Bestes Thema für ein Video. Titel zählt vierfach, Beschreibung einfach (höchstens 2 Treffer je Thema).
      * Der Suchbegriff entscheidet NIE allein: Er gibt nur einen Bonus für Themen, die Titel/Beschreibung schon nahelegen.
      * (Vorher landete z. B. ein Film über das Deutsche Reich unter „Medizin & Körper“, nur weil er bei der Suche
      * nach „medicine“ auftauchte.) Ohne jeden Treffer: „Gemischt“.
@@ -54,7 +54,7 @@ object TopicTagger {
         var bestScore = 0
         for ((topic, keywords) in topics) {
             fun hits(text: String) = keywords.count { kw -> text.contains(" ${kw.trimEnd()}") }
-            val base = hits(t) * 3 + minOf(hits(d), 2)
+            val base = hits(t) * 4 + minOf(hits(d), 2)
             if (base == 0) continue
             val score = base + (if (hits(q) > 0) 1 else 0)
             if (score > bestScore) { best = topic; bestScore = score }
