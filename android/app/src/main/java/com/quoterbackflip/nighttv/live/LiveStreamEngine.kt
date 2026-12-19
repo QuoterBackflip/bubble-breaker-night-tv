@@ -304,6 +304,8 @@ object LiveStreamEngine {
                     .setAudioProcessors(arrayOf(
                         StereoPcmProcessor(),
                         SonicAudioProcessor().apply { setOutputSampleRateHz(LivePolicy.AUDIO_SAMPLE_RATE) },
+                        // Lautstärke angleichen: sehr leise und sehr laute Videos klingen im Stream etwa gleich laut.
+                        LoudnessNormalizerProcessor(),
                         TeeAudioProcessor(audioSource)
                     ))
                     .build()
