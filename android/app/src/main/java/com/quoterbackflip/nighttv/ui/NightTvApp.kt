@@ -293,6 +293,35 @@ fun NightTvApp() {
     }
 
 
+    // ---- Shorts: vorgemerkte Clips schneiden (Standard: erst wenn keine Sendung läuft) ----
+    val shortsStore = remember(context) { com.quoterbackflip.nighttv.live.ShortsStore(context) }
+    var shortsVersion by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            if (!shortsStore.enabled) continue
+            val live = com.quoterbackflip.nighttv.live.LiveStreamEngine.status.value.isActive
+            if (live && !shortsStore.renderWhileLive) continue
+            val next = shortsStore.load().firstOrNull {
+                it.status == com.quoterbackflip.nighttv.live.ShortClip.PENDING ||
+                    (it.status == com.quoterbackflip.nighttv.live.ShortClip.FAILED && it.attempts < 3)
+            } ?: continue
+            shortsStore.update(next.id) { it.copy(status = com.quoterbackflip.nighttv.live.ShortClip.RENDERING, attempts = it.attempts + 1) }
+            shortsVersion++
+            val out = java.io.File(shortsStore.dir, "${next.id}.mp4")
+            val result = com.quoterbackflip.nighttv.live.ShortsRenderer.render(context, next, out)
+            result.onSuccess { file ->
+                shortsStore.update(next.id) { it.copy(status = com.quoterbackflip.nighttv.live.ShortClip.READY, filePath = file.absolutePath, error = "") }
+                diagnosticsLogger.log("SHORT_READY", "Short fertig", next.title.take(60))
+                statusMessage = "Neuer Short fertig: „${next.title.take(40)}“ (Manager → Shorts)"
+            }.onFailure { e ->
+                shortsStore.update(next.id) { it.copy(status = com.quoterbackflip.nighttv.live.ShortClip.FAILED, error = (e.message ?: "Fehler").take(160)) }
+                diagnosticsLogger.log("SHORT_FAIL", "Short fehlgeschlagen", (e.message ?: "").take(120))
+            }
+            shortsVersion++
+        }
+    }
+
     // Einmalig (Themen-Regeln v2): Videos neu einordnen, deren Thema nur vom Suchbegriff kam.
     // Beispiel: Film über das Deutsche Reich lief unter „Medizin & Körper“. Nur ändern, wenn der Titel klar ein anderes Thema zeigt.
     LaunchedEffect(Unit) {
@@ -877,6 +906,7 @@ fun NightTvApp() {
                         showLowerThird = showLowerThirdOverlay,
                         bumperEnabled = bumperEnabled,
                         managerExtra = {
+                            ShortsPanel(shortsStore, shortsVersion, onChanged = { shortsVersion++ })
                             RestListPanel(
                                 items = catalog.filter { it.workflowArea == WorkflowArea.ARCHIVE },
                                 onRestore = { item ->
@@ -1996,4 +2026,72 @@ private fun RestListPanel(items: List<MediaItem>, onRestore: (MediaItem) -> Unit
             }
         }
     }
+}
+
+
+/** Shorts: automatisch geschnittene 60-s-Clips (hochkant). Teilen → z. B. YouTube-App → als Short hochladen. */
+@Composable
+private fun ShortsPanel(store: com.quoterbackflip.nighttv.live.ShortsStore, version: Int, onChanged: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val clips = remember(version) { store.load().reversed() }
+    var enabled by remember { mutableStateOf(store.enabled) }
+    var whileLive by remember { mutableStateOf(store.renderWhileLive) }
+    NtSectionTitle("Shorts (${clips.count { it.status == com.quoterbackflip.nighttv.live.ShortClip.READY }} fertig)")
+    Card(
+        colors = CardDefaults.cardColors(containerColor = NtSurface),
+        border = BorderStroke(1.dp, NtStroke),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "Wenn die KI das 2. Video eines Themas einordnet, entsteht ein 60-s-Clip im Hochformat – er endet, wenn die Einblendung verschwindet. " +
+                    "Höchstens ${store.maxPerNight} pro Nacht; Themen ohne Clip in der letzten Nacht kommen zuerst dran. Nur Videos, deren Lizenz Bearbeitung erlaubt.",
+                fontSize = 12.sp, color = NtMuted
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Shorts erstellen", Modifier.weight(1f), fontSize = 14.sp)
+                Switch(checked = enabled, onCheckedChange = { enabled = it; store.enabled = it })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Auch während der Sendung schneiden", fontSize = 14.sp)
+                    Text("Aus = erst nach der Sendung (schont den Stream)", fontSize = 11.sp, color = NtMuted)
+                }
+                Switch(checked = whileLive, onCheckedChange = { whileLive = it; store.renderWhileLive = it })
+            }
+            if (clips.isEmpty()) Text("Noch keine Clips.", fontSize = 13.sp, color = NtMuted)
+            clips.forEach { clip ->
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Text(clip.title, fontSize = 13.sp, maxLines = 2)
+                    Text("${clip.topic} · ${clip.status}" + if (clip.error.isNotBlank()) " – ${clip.error}" else "", fontSize = 11.sp, color = NtMuted)
+                    Row {
+                        if (clip.status == com.quoterbackflip.nighttv.live.ShortClip.READY) {
+                            TextButton(onClick = { shareShort(context, clip) }) { Text("Teilen / Hochladen") }
+                            TextButton(onClick = {
+                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("Short", clip.youtubeTitle + "\n\n" + clip.youtubeDescription))
+                                android.widget.Toast.makeText(context, "Titel + Beschreibung kopiert", android.widget.Toast.LENGTH_SHORT).show()
+                            }) { Text("Text kopieren") }
+                        }
+                        TextButton(onClick = { store.delete(clip.id); onChanged() }) { Text("Löschen", color = NtDangerText) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun shareShort(context: android.content.Context, clip: com.quoterbackflip.nighttv.live.ShortClip) {
+    val file = java.io.File(clip.filePath)
+    if (!file.exists()) return
+    val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+        type = "video/mp4"
+        putExtra(android.content.Intent.EXTRA_STREAM, uri)
+        putExtra(android.content.Intent.EXTRA_TITLE, clip.youtubeTitle)
+        putExtra(android.content.Intent.EXTRA_SUBJECT, clip.youtubeTitle)
+        putExtra(android.content.Intent.EXTRA_TEXT, clip.youtubeDescription)
+        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(android.content.Intent.createChooser(send, "Short teilen"))
 }

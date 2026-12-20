@@ -421,6 +421,7 @@ object LiveStreamEngine {
         val withBumper = bumperEnabled && lastTopic.isNotBlank() && !ProgramPlanner.sameTopic(lastTopic, topic)
         val previousTopic = lastTopic
         lastTopic = topic
+        noteShortsCandidate(chosen, topic, url)
         _status.value = _status.value.copy(currentTitle = chosen.title, currentId = chosen.id)
         appendLog("Sende: ${chosen.title} [$topic ${playedInBlock.size}/${ProgramPlanner.BLOCK_SIZE}]")
 
@@ -437,6 +438,38 @@ object LiveStreamEngine {
 
     private var rotationStore: BlockRotationStore? = null
     private var clientAccess: RtmpClientAccess? = null
+
+    // ---- Shorts: Clip vormerken, wenn die KI das 2. Video eines Themas in dieser Nacht einordnet ----
+    private var shortsStore: ShortsStore? = null
+    private var shortsCandidate: Triple<MediaItem, String, String>? = null // Video, Thema, abspielbare URL
+    private var shortsTopicIndex = 0
+
+    private fun noteShortsCandidate(item: MediaItem, topic: String, url: String) {
+        val ctx = appContext ?: return
+        val store = shortsStore ?: ShortsStore(ctx).also { shortsStore = it }
+        shortsTopicIndex = runCatching { store.notePlayed(topic) }.getOrDefault(0)
+        shortsCandidate = Triple(item, topic, url)
+    }
+
+    private fun maybeQueueShort(comment: String, label: String, positionMs: Long) {
+        val store = shortsStore ?: return
+        val (item, topic, url) = shortsCandidate ?: return
+        if (!store.enabled || positionMs < 0 || clipItem?.id != item.id || store.itemClippedTonight(item.id)) return
+        val licenseOk = ShortsPolicy.licenseAllowsEdit(item.noDerivatives, item.licenseId, item.licenseName)
+        if (!ShortsPolicy.shouldClip(shortsTopicIndex, topic, store.clipsTonight(), store.maxPerNight,
+                store.clippedTonight(), store.clippedLastNight(), licenseOk)) return
+        val (start, end, commentAt) = ShortsPolicy.window(positionMs, REACTION_SHOW_MS)
+        val clip = ShortClip(
+            id = "short-${System.currentTimeMillis()}",
+            itemId = item.id, title = item.title, topic = topic, sourceUrl = url,
+            pageUrl = item.originalPageUrl, rightsHolder = item.rightsHolder,
+            licenseName = item.licenseName.ifBlank { item.licenseId }, licenseUrl = item.licenseUrl,
+            startMs = start, endMs = end, commentAtMs = commentAt, comment = comment, label = label,
+            kickChannel = chatSettingsNow.kickChannel, createdAt = System.currentTimeMillis()
+        )
+        runCatching { store.enqueue(clip) }
+            .onSuccess { appendLog("Short vorgemerkt (${store.clipsTonight()}/${store.maxPerNight} heute Nacht): „${item.title.take(40)}“ [$topic]") }
+    }
 
     /**
      * Eine einzelne Verbindung neu aufbauen, OHNE den Encoder anzufassen (siehe [RtmpClientAccess]).
@@ -680,6 +713,7 @@ object LiveStreamEngine {
                 reactionLabel = if (askChat) ReactionBot.CHAT_LABEL else style.label
                 reactionUntil = after + REACTION_SHOW_MS
                 appendLog("Kommentar (${reactionLabel.lowercase()}): $text")
+                maybeQueueShort(text, reactionLabel, player?.currentPosition ?: -1L)
                 renderClipOverlay()
             }.onFailure {
                 // Bei Fehlern länger warten, damit nichts unnötig Kontingent frisst.
