@@ -374,10 +374,9 @@ object LiveStreamEngine {
             startBlock(ProgramPlanner.normalizeTopic(wish.topic), "Zuschauerwunsch von ${wish.wishBy}")
             setWishNote("Wunsch von ${wish.wishBy}: ${ProgramPlanner.normalizeTopic(wish.topic)}")
         }
-        // 2) Laufenden Themenblock fortsetzen (bis zu 3 Videos).
+        // 2) Laufenden Themenblock fortsetzen (bis zu 3 Videos) – aus dem Kartenstapel des Blocks, ohne Wiederholungen.
         if (item == null && blockTopic.isNotBlank() && playedInBlock.size < ProgramPlanner.BLOCK_SIZE) {
-            item = ProgramPlanner.pickInTopic(clips, blockTopic, playedInBlock, recentIds.toList(), emptyMap()) { Random.nextInt(it) }
-                ?.let { pick -> approved.firstOrNull { it.id == pick.id } }
+            item = pickFromRotation(context, approved, blockTopic)
         }
         // 3) Neuer Block: Chat-Wahl, sonst vorgeplantes oder zufälliges Thema.
         if (item == null) {
@@ -387,8 +386,7 @@ object LiveStreamEngine {
                 ?: clips.randomOrNull()?.topic
             if (topic != null) {
                 startBlock(ProgramPlanner.normalizeTopic(topic), if (votedTopic != null) "vom Chat gewählt" else "Zufall")
-                item = ProgramPlanner.pickInTopic(clips, blockTopic, playedInBlock, recentIds.toList(), emptyMap()) { Random.nextInt(it) }
-                    ?.let { pick -> approved.firstOrNull { it.id == pick.id } }
+                item = pickFromRotation(context, approved, blockTopic)
             }
         }
         plannedTopic = null
@@ -404,6 +402,7 @@ object LiveStreamEngine {
             return
         }
         playedInBlock += chosen.id
+        rotationStore?.markPlayed(chosen.id, System.currentTimeMillis())
         recentIds.addLast(chosen.id)
         while (recentIds.size > 12) recentIds.removeFirst()
 
@@ -433,6 +432,28 @@ object LiveStreamEngine {
         } else {
             startClip(chosen)
         }
+    }
+
+    private var rotationStore: BlockRotationStore? = null
+
+    /**
+     * Nächstes Video eines Themenblocks aus seinem gespeicherten Kartenstapel: Kommt der Block wieder dran,
+     * geht es dort weiter, wo er aufgehört hat. Doppelte (gleiche Quellen-ID oder URL) zählen als ein Video.
+     */
+    private fun pickFromRotation(context: Context, approved: List<MediaItem>, topic: String): MediaItem? {
+        val store = rotationStore ?: BlockRotationStore(context).also { rotationStore = it }
+        val inTopic = approved.filter { ProgramPlanner.sameTopic(it.genre, topic) && it.id !in playedInBlock }
+        if (inTopic.isEmpty()) return null
+        val canonical = BlockRotationPolicy.canonicalIds(inTopic.map { Triple(it.id, it.externalKey, it.directMediaUrl) })
+        val available = inTopic.map { canonical[it.id] ?: it.id }.distinct()
+        val blockId = ProgramPlanner.normalizeTopic(topic)
+        val state = store.load(blockId)
+        val pick = BlockRotationPolicy.next(state, available, store.recentlyPlayed(), System.currentTimeMillis()) { Random.nextInt(it) }
+            ?: return null
+        store.save(state)
+        if (pick.reshuffled && pick.cycle > 1) appendLog("Block $blockId: alle Videos gespielt, neu gemischt")
+        appendLog("Block $blockId: Video ${pick.position} von ${pick.total}, Stapel-Durchlauf ${pick.cycle}")
+        return inTopic.firstOrNull { it.id == pick.id }
     }
 
     private fun startBlock(topic: String, reason: String) {
