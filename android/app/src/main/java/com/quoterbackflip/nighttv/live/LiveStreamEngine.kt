@@ -465,7 +465,7 @@ object LiveStreamEngine {
             pageUrl = item.originalPageUrl, rightsHolder = item.rightsHolder,
             licenseName = item.licenseName.ifBlank { item.licenseId }, licenseUrl = item.licenseUrl,
             startMs = start, endMs = end, commentAtMs = commentAt, comment = comment, label = label,
-            kickChannel = chatSettingsNow.kickChannel, createdAt = System.currentTimeMillis()
+            kickChannel = chatSettingsNow.kickChannel, twitchChannel = chatSettingsNow.twitchChannel, createdAt = System.currentTimeMillis()
         )
         runCatching { store.enqueue(clip) }
             .onSuccess { appendLog("Short vorgemerkt (${store.clipsTonight()}/${store.maxPerNight} heute Nacht): „${item.title.take(40)}“ [$topic]") }

@@ -34,6 +34,7 @@ data class ShortClip(
     val label: String,
     val kickChannel: String,
     val createdAt: Long,
+    val twitchChannel: String = "",
     val status: String = PENDING,
     val filePath: String = "",
     val error: String = "",
@@ -55,7 +56,8 @@ data class ShortClip(
         appendLine(comment)
         appendLine()
         appendLine("Live rund um die Uhr: Bubble Breaker – alte Filme und Dokus, der Chat wählt das Programm.")
-        if (kickChannel.isNotBlank()) appendLine("▶ https://kick.com/$kickChannel")
+        if (kickChannel.isNotBlank()) appendLine("▶ Kick: https://kick.com/$kickChannel")
+        if (twitchChannel.isNotBlank()) appendLine("▶ Twitch: https://twitch.tv/$twitchChannel")
         appendLine()
         appendLine("Original: $title")
         if (rightsHolder.isNotBlank()) appendLine("Urheber: $rightsHolder")
@@ -71,7 +73,7 @@ data class ShortClip(
         put("sourceUrl", sourceUrl); put("pageUrl", pageUrl); put("rightsHolder", rightsHolder)
         put("licenseName", licenseName); put("licenseUrl", licenseUrl)
         put("startMs", startMs); put("endMs", endMs); put("commentAtMs", commentAtMs)
-        put("comment", comment); put("label", label); put("kickChannel", kickChannel)
+        put("comment", comment); put("label", label); put("kickChannel", kickChannel); put("twitchChannel", twitchChannel)
         put("createdAt", createdAt); put("status", status); put("filePath", filePath)
         put("error", error); put("attempts", attempts)
     }
@@ -202,6 +204,7 @@ class ShortsStore(context: Context) {
         licenseName = o.optString("licenseName"), licenseUrl = o.optString("licenseUrl"),
         startMs = o.optLong("startMs"), endMs = o.optLong("endMs"), commentAtMs = o.optLong("commentAtMs"),
         comment = o.optString("comment"), label = o.optString("label"), kickChannel = o.optString("kickChannel"),
+        twitchChannel = o.optString("twitchChannel"),
         createdAt = o.optLong("createdAt"), status = o.optString("status", ShortClip.PENDING),
         filePath = o.optString("filePath"), error = o.optString("error"), attempts = o.optInt("attempts")
     )
