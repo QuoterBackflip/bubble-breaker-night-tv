@@ -442,7 +442,8 @@ object LiveStreamEngine {
      */
     private fun pickFromRotation(context: Context, approved: List<MediaItem>, topic: String): MediaItem? {
         val store = rotationStore ?: BlockRotationStore(context).also { rotationStore = it }
-        val inTopic = approved.filter { ProgramPlanner.sameTopic(it.genre, topic) && it.id !in playedInBlock }
+        // Alle Videos des Themas übergeben (auch gerade gespielte) – sonst würde der Stapel sie als „neu“ wieder einmischen.
+        val inTopic = approved.filter { ProgramPlanner.sameTopic(it.genre, topic) }
         if (inTopic.isEmpty()) return null
         val canonical = BlockRotationPolicy.canonicalIds(inTopic.map { Triple(it.id, it.externalKey, it.directMediaUrl) })
         val available = inTopic.map { canonical[it.id] ?: it.id }.distinct()
