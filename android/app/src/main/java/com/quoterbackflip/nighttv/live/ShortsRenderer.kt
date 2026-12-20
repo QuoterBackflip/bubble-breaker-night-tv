@@ -15,6 +15,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
@@ -38,6 +39,10 @@ import kotlin.coroutines.resume
 @OptIn(UnstableApi::class)
 object ShortsRenderer {
     const val END_CARD_MS = 4_000L
+    private const val VIDEO_H = 1080 * 9 / 16 // 607
+    private const val VIDEO_TOP = 440
+    /** Verschiebung in OpenGL-Koordinaten (-1…1, oben positiv): von der Mitte auf VIDEO_TOP. */
+    private val VIDEO_SHIFT_NDC = ((1920 - VIDEO_H) / 2f - VIDEO_TOP) / (1920 / 2f)
     private const val W = 1080
     private const val H = 1920
     private val LIME = Color.rgb(200, 250, 114)
@@ -60,7 +65,12 @@ object ShortsRenderer {
             ).build()
         val effects = Effects(
             emptyList(),
-            listOf(Presentation.createForWidthAndHeight(W, H, Presentation.LAYOUT_SCALE_TO_FIT), OverlayEffect(ImmutableList.of(overlay)))
+            listOf(
+                Presentation.createForWidthAndHeight(W, H, Presentation.LAYOUT_SCALE_TO_FIT),
+                // Video aus der Mitte nach oben schieben (mehr Platz für die Einordnung darunter).
+                MatrixTransformation { android.graphics.Matrix().apply { postTranslate(0f, VIDEO_SHIFT_NDC) } },
+                OverlayEffect(ImmutableList.of(overlay))
+            )
         )
         val edited = EditedMediaItem.Builder(item).setEffects(effects).build()
         // Abspann: 4 s Werbetafel für beide Kanäle (Kick + Twitch) hinter den 60 s.
@@ -99,35 +109,34 @@ object ShortsRenderer {
     fun frame(clip: ShortClip, withComment: Boolean): Bitmap {
         val bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        val videoH = W * 9 / 16
-        val videoTop = (H - videoH) / 2
-        val videoBottom = videoTop + videoH
+        val videoTop = VIDEO_TOP
+        val videoBottom = videoTop + VIDEO_H
 
         // Oben: Logo + Schriftzug, darunter Thema und Titel
-        val lockH = 130f
+        val lockH = 110f
         val probe = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         val lockW = LiveOverlayRenderer.drawLogoLockup(Canvas(probe), 0f, 0f, lockH)
         probe.recycle()
-        LiveOverlayRenderer.drawLogoLockup(c, (W - lockW) / 2f, 150f, lockH)
+        LiveOverlayRenderer.drawLogoLockup(c, (W - lockW) / 2f, 95f, lockH)
         val topicPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = LIME; textSize = 34f; typeface = Typeface.DEFAULT_BOLD; letterSpacing = 0.15f; textAlign = Paint.Align.CENTER
         }
         val live = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(248, 113, 113); textSize = 32f; typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER
         }
-        c.drawText("● LIVE 24/7 auf Kick & Twitch", W / 2f, 120f, live)
-        c.drawText(clip.topic.uppercase(), W / 2f, 370f, topicPaint)
+        c.drawText("● LIVE 24/7 auf Kick & Twitch", W / 2f, 70f, live)
+        c.drawText(clip.topic.uppercase(), W / 2f, 260f, topicPaint)
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 46f; typeface = Typeface.DEFAULT_BOLD }
-        drawBlock(c, clip.title, titlePaint, 400f, (videoTop - 30).toFloat(), maxLines = 3)
+        drawBlock(c, clip.title, titlePaint, 285f, (videoTop - 15).toFloat(), maxLines = 2)
 
         if (withComment && clip.comment.isNotBlank()) {
             val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = LIME; textSize = 32f; typeface = Typeface.DEFAULT_BOLD; letterSpacing = 0.15f; textAlign = Paint.Align.CENTER
             }
-            c.drawText(clip.label.ifBlank { "KI-EINORDNUNG" }, W / 2f, videoBottom + 90f, labelPaint)
-            val commentPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 50f }
+            c.drawText(clip.label.ifBlank { "KI-EINORDNUNG" }, W / 2f, videoBottom + 75f, labelPaint)
+            val commentPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 46f }
             // Unten ca. 380 px frei lassen: dort liegen bei YouTube Kanalname und Beschreibung.
-            drawBlock(c, clip.comment, commentPaint, videoBottom + 120f, H - SAFE_BOTTOM, maxLines = 5)
+            drawBlock(c, clip.comment, commentPaint, videoBottom + 100f, H - SAFE_BOTTOM, maxLines = 7)
         }
 
         return bmp
@@ -145,7 +154,7 @@ object ShortsRenderer {
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()
         val y = top + ((bottom - top) - layout.height).coerceAtLeast(0f) / 2f
-        c.save(); c.translate(60f + (SAFE_RIGHT - 60) / 2f, y); layout.draw(c); c.restore()
+        c.save(); c.translate(60f, y); layout.draw(c); c.restore()
     }
 
     /** Abspann-Tafel: Logo groß, worum es geht, beide Kanäle. */
