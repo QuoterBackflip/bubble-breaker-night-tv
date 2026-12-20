@@ -59,7 +59,8 @@ object LiveCrashWatch {
         var current: Throwable? = error
         repeat(4) {
             val e = current ?: return false
-            if (e is java.io.IOException || e is java.nio.channels.ClosedChannelException ||
+            // RejectedExecutionException: Bild-Takt der Video-Bibliothek, während deren OpenGL-Teil neu startet (20.12.).
+            if (e is java.io.IOException || e is java.nio.channels.ClosedChannelException || e is java.util.concurrent.RejectedExecutionException ||
                 e.javaClass.name.startsWith("io.ktor.utils.io") && e.javaClass.simpleName.contains("Closed")) return true
             current = e.cause
         }

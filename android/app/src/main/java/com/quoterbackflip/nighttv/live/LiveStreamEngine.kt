@@ -99,7 +99,9 @@ object LiveStreamEngine {
                 if (!paused.add(index)) return@post
                 reconnectPending -= index
                 connected -= index
-                runCatching { multi.stopStream(MultiType.RTMP, index) }
+                if (clientAccess?.softDisconnect(index) != true && destinations.indices.any { it != index && it in connected }) {
+                    runCatching { multi.stopStream(MultiType.RTMP, index) }
+                }
                 updateDestination(index, "pausiert")
                 appendLog("$label: von Hand pausiert – die anderen Ziele senden weiter")
             } else {
@@ -108,9 +110,7 @@ object LiveStreamEngine {
                 reconnectAttempts.remove(index)
                 updateDestination(index, "verbindet …")
                 appendLog("$label: wieder eingeschaltet")
-                lastAttemptAt[index] = System.currentTimeMillis()
-                runCatching { multi.startStream(MultiType.RTMP, index, destinations[index].endpoint) }
-                    .onFailure { scheduleReconnect(index, it.message ?: "Start fehlgeschlagen") }
+                restartClient(multi, index)
             }
         }
     }
@@ -228,6 +228,7 @@ object LiveStreamEngine {
             val checkers = ready.indices.map { index -> checkerFor(index, token) }.toTypedArray()
             val multi = MultiStream(context.applicationContext, checkers, null, null, null, videoSource, audioSource)
             stream = multi
+            clientAccess = RtmpClientAccess(multi)
             targetKbps = LivePolicy.clampVideoKbps(settings.videoKbps)
             currentKbps = targetKbps
             lastBitrateChangeAt = 0L; calmSince = System.currentTimeMillis()
@@ -435,6 +436,23 @@ object LiveStreamEngine {
     }
 
     private var rotationStore: BlockRotationStore? = null
+    private var clientAccess: RtmpClientAccess? = null
+
+    /**
+     * Eine einzelne Verbindung neu aufbauen, OHNE den Encoder anzufassen (siehe [RtmpClientAccess]).
+     * Nur wenn der direkte Weg nicht verfügbar ist: altes Verfahren, aber nie so, dass der ganze Encoder stoppt.
+     */
+    private fun restartClient(multi: MultiStream, index: Int) {
+        lastAttemptAt[index] = System.currentTimeMillis()
+        val url = destinations[index].endpoint
+        if (clientAccess?.softReconnect(index, url) == true) return
+        val othersStreaming = destinations.indices.any { it != index && it in connected }
+        if (othersStreaming) runCatching { multi.stopStream(MultiType.RTMP, index) }
+        runCatching {
+            multi.getStreamClient(MultiType.RTMP, index).setReTries(3)
+            multi.startStream(MultiType.RTMP, index, url)
+        }
+    }
 
     /**
      * Nächstes Video eines Themenblocks aus seinem gespeicherten Kartenstapel: Kommt der Block wieder dran,
@@ -816,6 +834,7 @@ object LiveStreamEngine {
             reconnectAttempts.remove(index); reconnectPending.remove(index)
             updateDestination(index, "verbunden")
             appendLog("${destinations[index].id.label}: verbunden")
+            clientAccess?.rememberVideoInfo(index)
             _status.value = _status.value.copy(phase = LivePhase.LIVE)
         }
         override fun onConnectionFailed(reason: String) = onMain { handleFailure(index, reason) }
@@ -851,7 +870,9 @@ object LiveStreamEngine {
         if (reason.contains("Streamschlüssel")) {
             failed += index
             updateDestination(index, "fehlgeschlagen")
-            runCatching { multi.stopStream(MultiType.RTMP, index) }
+            if (clientAccess?.softDisconnect(index) != true && destinations.indices.any { it != index && it in connected }) {
+                runCatching { multi.stopStream(MultiType.RTMP, index) }
+            }
             if (failed.size == destinations.size) finish(LivePhase.ERROR, "Keine Plattform erreichbar: $safeReason")
             return
         }
@@ -878,12 +899,7 @@ object LiveStreamEngine {
             reconnectPending -= index
             if (index in paused) return@postDelayed
             if (index in connected) return@postDelayed
-            runCatching { multi.stopStream(MultiType.RTMP, index) }
-            lastAttemptAt[index] = System.currentTimeMillis()
-            runCatching {
-                multi.getStreamClient(MultiType.RTMP, index).setReTries(3)
-                multi.startStream(MultiType.RTMP, index, destinations[index].endpoint)
-            }.onFailure { scheduleReconnect(index, it.message ?: "Start fehlgeschlagen") }
+            restartClient(multi, index)
         }, delayMs)
     }
 
@@ -978,7 +994,6 @@ object LiveStreamEngine {
             if (times.size >= 3) {
                 times.clear()
                 connected -= index
-                runCatching { multi.stopStream(MultiType.RTMP, index) }
                 scheduleReconnect(index, "Verbindung hängt dauerhaft")
             }
         }
@@ -1000,10 +1015,8 @@ object LiveStreamEngine {
                 // dabei riss am 18.12. 00:11 die bis dahin stabile Kick-Verbindung mit ab.
                 silentAttempts.remove(index)
                 appendLog("$label hängt nach mehreren Versuchen – baue nur $label komplett neu auf")
-                runCatching { multi.stopStream(MultiType.RTMP, index) }
                 connected -= index
-                lastAttemptAt[index] = now
-                runCatching { multi.startStream(MultiType.RTMP, index, destinations[index].endpoint) }
+                restartClient(multi, index)
                 updateDestination(index, "verbindet neu …")
             } else {
                 lastAttemptAt[index] = now
