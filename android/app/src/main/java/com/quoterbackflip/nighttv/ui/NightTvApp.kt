@@ -299,6 +299,7 @@ fun NightTvApp() {
     LaunchedEffect(Unit) {
         while (true) {
             delay(30_000)
+            runCatching { shortsStore.cleanup() }
             if (!shortsStore.enabled) continue
             val live = com.quoterbackflip.nighttv.live.LiveStreamEngine.status.value.isActive
             if (live && !shortsStore.renderWhileLive) continue
@@ -2059,6 +2060,13 @@ private fun ShortsPanel(store: com.quoterbackflip.nighttv.live.ShortsStore, vers
                 }
                 Switch(checked = whileLive, onCheckedChange = { whileLive = it; store.renderWhileLive = it })
             }
+            var perNight by remember { mutableIntStateOf(store.maxPerNight) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Clips pro Nacht: $perNight", Modifier.weight(1f), fontSize = 14.sp)
+                TextButton(onClick = { if (perNight > 1) { perNight--; store.maxPerNight = perNight } }) { Text("–") }
+                TextButton(onClick = { if (perNight < 6) { perNight++; store.maxPerNight = perNight } }) { Text("+") }
+            }
+            Text("Speicher: ${store.usedMb()} MB · fertige Clips werden nach 7 Tagen gelöscht, höchstens 10 bleiben liegen.", fontSize = 11.sp, color = NtMuted)
             if (clips.isEmpty()) Text("Noch keine Clips.", fontSize = 13.sp, color = NtMuted)
             clips.forEach { clip ->
                 Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {

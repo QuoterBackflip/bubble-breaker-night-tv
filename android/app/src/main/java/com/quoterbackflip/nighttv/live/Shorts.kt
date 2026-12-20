@@ -81,7 +81,11 @@ data class ShortClip(
 
 object ShortsPolicy {
     const val CLIP_MS = 60_000L
-    const val MAX_PER_NIGHT_DEFAULT = 6
+    /** Standard 2 pro Nacht – lieber wenige gute als viele, die keiner hochlädt. Einstellbar bis 6. */
+    const val MAX_PER_NIGHT_DEFAULT = 2
+    /** Speicher-Bremse: höchstens so viele fertige Clips aufheben, ältere als [KEEP_DAYS] Tage werden gelöscht. */
+    const val KEEP_READY = 10
+    const val KEEP_DAYS = 7
     const val LAST_NIGHT_RESERVED_SLOTS = 2
 
     /** „Nacht“: Tageswechsel mittags, damit eine Sendung von 22 bis 6 Uhr EINE Nacht ist. */
@@ -187,9 +191,33 @@ class ShortsStore(context: Context) {
     }.getOrDefault(emptyList())
 
     @Synchronized fun save(list: List<ShortClip>) {
-        val a = JSONArray(); list.takeLast(60).forEach { a.put(it.toJson()) }
+        val kept = list.takeLast(60)
+        // Dateien von Einträgen, die aus der Liste fallen, mitlöschen (sonst bleiben Videos verwaist liegen).
+        (list - kept.toSet()).forEach { it.filePath.takeIf { p -> p.isNotBlank() }?.let { p -> File(p).delete() } }
+        val a = JSONArray(); kept.forEach { a.put(it.toJson()) }
         queueFile.writeText(a.toString())
     }
+
+    /**
+     * Aufräumen: fertige Clips älter als 7 Tage löschen, höchstens 10 fertige behalten (die neuesten),
+     * verwaiste Videodateien entfernen. Gibt zurück, wie viele gelöscht wurden.
+     */
+    @Synchronized fun cleanup(now: Long = System.currentTimeMillis()): Int {
+        val all = load()
+        val maxAge = ShortsPolicy.KEEP_DAYS * 24 * 60 * 60 * 1000L
+        val ready = all.filter { it.status == ShortClip.READY || it.status == ShortClip.UPLOADED }.sortedByDescending { it.createdAt }
+        val drop = ready.drop(ShortsPolicy.KEEP_READY).toMutableSet()
+        drop += all.filter { now - it.createdAt > maxAge }
+        drop.forEach { c -> c.filePath.takeIf { it.isNotBlank() }?.let { File(it).delete() } }
+        val remaining = all - drop
+        val known = remaining.map { it.filePath }.toSet()
+        dir.listFiles { f -> f.extension == "mp4" }?.forEach { f -> if (f.absolutePath !in known) f.delete() }
+        if (drop.isNotEmpty()) save(remaining)
+        return drop.size
+    }
+
+    /** Belegter Speicher aller Clips in MB. */
+    fun usedMb(): Long = (dir.listFiles { f -> f.extension == "mp4" }?.sumOf { it.length() } ?: 0L) / (1024 * 1024)
 
     fun update(id: String, change: (ShortClip) -> ShortClip) = save(load().map { if (it.id == id) change(it) else it })
 
