@@ -2,6 +2,7 @@ package com.quoterbackflip.nighttv.data
 
 import com.quoterbackflip.nighttv.model.DirectSource
 import com.quoterbackflip.nighttv.model.DiscoveryHit
+import com.quoterbackflip.nighttv.model.LicenseSignalFilter
 import com.quoterbackflip.nighttv.model.ProviderId
 import com.quoterbackflip.nighttv.model.SourceFetchOutcome
 import kotlinx.coroutines.Dispatchers
@@ -37,39 +38,59 @@ class DiscoveryAdapters {
         FEDFLIX
     }
 
-    suspend fun searchProvider(provider: ProviderId, query: String, limit: Int = 6): SourceFetchOutcome = withContext(Dispatchers.IO) {
+    suspend fun searchProvider(
+        provider: ProviderId,
+        query: String,
+        limit: Int = 6,
+        filter: LicenseSignalFilter = LicenseSignalFilter.ALLOWED
+    ): SourceFetchOutcome = withContext(Dispatchers.IO) {
         try {
-            val hits = when (provider) {
-                ProviderId.COMMONS_CC -> searchCommons(query, limit, ccRestreamOnly = true)
+            val found = when (provider) {
+                ProviderId.COMMONS_CC -> searchCommons(query, limit, ccRestreamOnly = true, filter = filter)
                 ProviderId.COMMONS -> searchCommons(query, limit, ccRestreamOnly = false)
-                ProviderId.OPEN_SOURCE_MOVIES -> searchArchive(query, limit, ArchiveScope.OPEN_SOURCE_MOVIES)
-                ProviderId.FEDFLIX -> searchArchive(query, limit, ArchiveScope.FEDFLIX)
-                ProviderId.INTERNET_ARCHIVE -> searchArchive(query, limit, ArchiveScope.GENERAL)
-                ProviderId.PRELINGER -> searchArchive(query, limit, ArchiveScope.PRELINGER)
+                ProviderId.OPEN_SOURCE_MOVIES -> searchArchive(query, limit, ArchiveScope.OPEN_SOURCE_MOVIES, filter)
+                ProviderId.FEDFLIX -> searchArchive(query, limit, ArchiveScope.FEDFLIX, filter)
+                ProviderId.INTERNET_ARCHIVE -> searchArchive(query, limit, ArchiveScope.GENERAL, filter)
+                ProviderId.PRELINGER -> searchArchive(query, limit, ArchiveScope.PRELINGER, filter)
                 ProviderId.CCC_MEDIA -> searchCcc(query, limit)
                 ProviderId.BLENDER_OPEN_MOVIES -> searchBlender(limit)
                 ProviderId.PEERTUBE -> searchPeerTube(query, limit)
                 ProviderId.NASA -> searchNasa(query, limit)
             }
-            SourceFetchOutcome(provider, true, hits, if (hits.isEmpty()) "Keine passenden Treffer gefunden." else "${hits.size} Treffer geladen.")
+            // Gemeinfreies zuerst vorschlagen, alles ohne passende Lizenz gar nicht erst.
+            val hits = found.filter { LicenseRules.accepts(it, filter) }
+                .sortedBy { if (LicenseRules.classify(it) == LicenseClass.PUBLIC_DOMAIN) 0 else 1 }
+            val skipped = found.size - hits.size
+            val note = if (skipped > 0) " $skipped ohne passende Lizenz aussortiert." else ""
+            SourceFetchOutcome(provider, true, hits, (if (hits.isEmpty()) "Keine passenden Treffer gefunden." else "${hits.size} Treffer geladen.") + note)
         } catch (error: Exception) {
             SourceFetchOutcome(provider, false, emptyList(), error.message ?: "Quelle momentan nicht erreichbar.")
         }
     }
 
-    private fun searchCommons(query: String, limit: Int, ccRestreamOnly: Boolean = false): List<DiscoveryHit> {
-        val searchTerm = if (ccRestreamOnly) {
-            "filetype:video (incategory:\"CC-BY-4.0\" OR incategory:\"CC-BY-SA-4.0\" OR incategory:\"CC-Zero\" OR incategory:\"CC-BY-3.0\" OR incategory:\"CC-BY-SA-3.0\") $query"
-        } else {
-            "filetype:video $query"
-        }
+    private fun commonsPages(searchTerm: String): List<JSONObject> {
         val url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search" +
             "&gsrnamespace=6&gsrsearch=${enc(searchTerm)}&gsrlimit=50" +
             "&prop=imageinfo%7Cvideoinfo&iiprop=url%7Cmime%7Csize%7Cwidth%7Cheight%7Cmetadata%7Cextmetadata%7Cmediatype&viprop=duration%7Csize%7Cmime%7Cderivatives&origin=*"
         val pages = getJson(url).optJSONObject("query")?.optJSONArray("pages") ?: JSONArray()
+        return (0 until pages.length()).mapNotNull { pages.optJSONObject(it) }
+    }
+
+    private fun searchCommons(query: String, limit: Int, ccRestreamOnly: Boolean = false, filter: LicenseSignalFilter = LicenseSignalFilter.ALL): List<DiscoveryHit> {
+        // Commons speichert die Lizenz als strukturierte Angabe: P6216 = Urheberrechtsstatus, P275 = Lizenz.
+        // Zwei getrennte Suchen, damit Gemeinfreies nicht zwischen CC-Videos untergeht.
+        val base = "filetype:video filesize:>30000"
+        val searches = if (!ccRestreamOnly) listOf("filetype:video $query") else buildList {
+            add("$base haswbstatement:P6216=Q19652|P6216=Q88088423|P275=Q6938433 $query") // gemeinfrei, PD-gewidmet, CC0
+            if (filter != LicenseSignalFilter.PUBLIC_DOMAIN_ONLY) {
+                add("$base haswbstatement:P275=Q20007257|P275=Q18199165|P275=Q14947546|P275=Q14946043 $query") // CC BY / BY-SA 4.0 und 3.0
+            }
+        }
+        var pages = searches.flatMap { commonsPages(it) }.distinctBy { it.optString("pageid") }
+        // Ohne strukturierte Angaben normal suchen; die Lizenz wird unten ohnehin einzeln geprüft.
+        if (pages.isEmpty() && ccRestreamOnly) pages = commonsPages("$base $query")
         val targetProvider = if (ccRestreamOnly) ProviderId.COMMONS_CC else ProviderId.COMMONS
-        return (0 until pages.length()).mapNotNull { i ->
-            val page = pages.optJSONObject(i) ?: return@mapNotNull null
+        return pages.mapNotNull { page ->
             val info = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: page.optJSONArray("videoinfo")?.optJSONObject(0) ?: return@mapNotNull null
             val meta = info.optJSONObject("extmetadata") ?: JSONObject()
             val metadata = info.optJSONObject("metadata") ?: JSONObject()
@@ -87,7 +108,7 @@ class DiscoveryAdapters {
             if (duration !in 20L * 60..150L * 60) return@mapNotNull null
             val licenseName = meta.value("LicenseShortName")
             val licenseUrl = meta.value("LicenseUrl")
-            val licenseId = identifyLicense(licenseName, licenseUrl)
+            val licenseId = LicenseRules.identify(licenseName, licenseUrl)
             if (licenseId.contains("NC", true) || licenseName.contains("non-commercial", true) || licenseUrl.contains("by-nc", true)) {
                 return@mapNotNull null
             }
@@ -123,7 +144,8 @@ class DiscoveryAdapters {
         }
     }
 
-    private suspend fun searchArchive(query: String, limit: Int, scopeMode: ArchiveScope): List<DiscoveryHit> = coroutineScope {
+    private suspend fun searchArchive(query: String, limit: Int, scopeMode: ArchiveScope, filter: LicenseSignalFilter): List<DiscoveryHit> = coroutineScope {
+        val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
         val terms = archiveTerms(query)
         val scope = when (scopeMode) {
             ArchiveScope.PRELINGER -> "collection:prelinger AND mediatype:movies AND ($terms)"
@@ -148,13 +170,20 @@ class DiscoveryAdapters {
         // damit nicht jede Suche dieselben Titel liefert.
         val rows = (limit * 3).coerceIn(1, 40)
         val page = if (query.isBlank()) 1 else (1..2).random()
-        val searchUrl = "https://archive.org/advancedsearch.php?q=${enc(scope)}&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=licenseurl" +
-            "&sort%5B%5D=downloads+desc&rows=$rows&page=$page&output=json"
-        var docs = getJson(searchUrl).optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
-        if (docs.length() == 0 && page > 1) {
-            docs = getJson(searchUrl.replace("&page=$page", "&page=1")).optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
+        fun docsFor(clause: String): List<JSONObject> {
+            val searchUrl = "https://archive.org/advancedsearch.php?q=${enc(scope + clause)}&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=licenseurl" +
+                "&sort%5B%5D=downloads+desc&rows=$rows&page=$page&output=json"
+            var docs = getJson(searchUrl).optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
+            if (docs.length() == 0 && page > 1) {
+                docs = getJson(searchUrl.replace("&page=$page", "&page=1")).optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
+            }
+            return (0 until docs.length()).mapNotNull { docs.optJSONObject(it) }
         }
-        val docList = (0 until docs.length()).mapNotNull { docs.optJSONObject(it) }
+        // Gemeinfrei und CC BY/SA abwechselnd, höchstens 40 zusammen (jeder Treffer kostet eine weitere Abfrage).
+        val lists = LicenseRules.archiveClauses(filter, targetProvider, currentYear).map { docsFor(it) }
+        val docList = (0 until (lists.maxOfOrNull { it.size } ?: 0)).flatMap { i -> lists.mapNotNull { it.getOrNull(i) } }
+            .distinctBy { it.optString("identifier") }
+            .take(40)
             .filter { it.optString("identifier").matches(Regex("[A-Za-z0-9._-]{1,120}")) }
         // Metadaten parallel laden (max. 6 gleichzeitig) – nacheinander dauerte das über eine Minute.
         val gate = Semaphore(6)
@@ -170,7 +199,8 @@ class DiscoveryAdapters {
             val id = doc.optString("identifier")
             val detail = detailOrNull ?: continue
             val metadata = detail.optJSONObject("metadata") ?: JSONObject()
-            val collections = metadata.optJSONArray("collection")?.stringsOrSingle(metadata.optString("collection")) ?: emptyList()
+            val collections = metadata.optJSONArray("collection")?.stringsOrSingle(metadata.optString("collection"))
+                ?: listOf(metadata.optString("collection")).filter(String::isNotBlank)
             if (scopeMode == ArchiveScope.PRELINGER && collections.none { it.equals("prelinger", true) }) continue
             if (scopeMode == ArchiveScope.OPEN_SOURCE_MOVIES && collections.none { it.equals("opensource_movies", true) }) continue
             if (scopeMode == ArchiveScope.FEDFLIX && collections.none { it.equals("fedflix", true) }) continue
@@ -199,8 +229,12 @@ class DiscoveryAdapters {
             val bitrate = archiveBitrate(file)
             val sources = if (bitrate in 1..5_000_000) listOf(DirectSource(mediaUrl, filename, bitrate)) else emptyList()
             val licenseUrl = clean(metadata.optString("licenseurl").ifBlank { doc.optString("licenseurl") })
-            val licenseName = identifyLicense(licenseUrl, licenseUrl)
+            val licenseName = LicenseRules.identify(licenseUrl, licenseUrl)
             if (licenseName.contains("NC", true) || licenseUrl.contains("by-nc", true)) continue
+            // „Public Domain“ kann auf archive.org jeder Uploader anklicken. Nur glauben, wenn Sammlung oder Alter passen.
+            val year = Regex("(1[89]|20)\\d{2}").find(metadata.optString("year").ifBlank { metadata.optString("date") })?.value?.toIntOrNull()
+            val unproven = (licenseName == "Public domain" || licenseName.startsWith("CC0")) &&
+                !LicenseRules.isPlausiblePublicDomain(collections, year, currentYear)
             results += DiscoveryHit(
                 externalKey = "$prefix:$id",
                 title = clean(metadata.optString("title").ifBlank { doc.optString("title", id) }),
@@ -210,14 +244,14 @@ class DiscoveryAdapters {
                 originalPageUrl = "https://archive.org/details/${enc(id)}",
                 directMediaUrl = mediaUrl,
                 directSources = sources,
-                licenseId = licenseName,
-                licenseName = licenseName.ifBlank { "Keine maschinenlesbare Freigabe" },
+                licenseId = if (unproven) "" else licenseName,
+                licenseName = if (unproven) LicenseRules.UNPROVEN_LABEL else licenseName.ifBlank { "Keine maschinenlesbare Freigabe" },
                 licenseUrl = licenseUrl,
                 rightsEvidenceUrl = licenseUrl,
                 rightsHolder = clean(metadata.optString("creator")),
                 description = clean(metadata.optString("description")),
                 noDerivatives = licenseName.contains("ND", true),
-                hasClearLicenseSignal = licenseName.isNotBlank(),
+                hasClearLicenseSignal = licenseName.isNotBlank() && !unproven,
                 safeStreamWarning = "Internet-Archive-Lizenzangaben sind Suchhinweise; Rechtekette und Twitch-/Kick-Rechte gesondert prüfen."
             )
             if (results.size >= limit) break
@@ -448,20 +482,6 @@ class DiscoveryAdapters {
 
     private fun JSONArray.stringsOrSingle(single: String): List<String> =
         if (length() == 0) listOf(single).filter(String::isNotBlank) else (0 until length()).mapNotNull { optString(it).takeIf(String::isNotBlank) }
-
-    private fun identifyLicense(name: String, url: String): String {
-        val text = "$name $url"
-        val version = Regex("(?i)(3\\.0|4\\.0)").find(text)?.value ?: ""
-        return when {
-            text.contains("public domain", true) -> "Public domain"
-            text.contains("publicdomain/zero", true) -> "CC0 1.0"
-            text.contains("by-sa", true) -> "CC BY-SA $version".trim()
-            text.contains("by-nd", true) -> "CC BY-ND $version".trim()
-            text.contains("licenses/by/", true) -> "CC BY $version".trim()
-            text.contains("by-nc", true) -> "CC BY-NC $version".trim()
-            else -> ""
-        }
-    }
 
     private fun parseDuration(value: String): Long {
         val parts = value.trim().split(':').mapNotNull(String::toLongOrNull)

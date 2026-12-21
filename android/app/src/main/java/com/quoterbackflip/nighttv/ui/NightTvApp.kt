@@ -203,7 +203,11 @@ fun NightTvApp() {
     var searchJob by remember { mutableStateOf<Job?>(null) }
     var searchProgress by remember { mutableIntStateOf(0) }
     var searchTotal by remember { mutableIntStateOf(0) }
-    var licenseFilter by remember { mutableStateOf(LicenseSignalFilter.ALL) }
+    // Standard: nur Lizenzen, die wir senden dürfen. Gilt für Suche, Auto-Vorrat und Zuschauerwünsche; die Wahl wird gemerkt.
+    val licensePrefs = remember(context) { context.getSharedPreferences("ui_prefs", android.content.Context.MODE_PRIVATE) }
+    var licenseFilter by remember {
+        mutableStateOf(LicenseSignalFilter.entries.firstOrNull { it.name == licensePrefs.getString("licenseFilter", null) } ?: LicenseSignalFilter.ALLOWED)
+    }
     val activeProviders = remember {
         mutableStateListOf(
             ProviderId.COMMONS_CC,
@@ -362,7 +366,7 @@ fun NightTvApp() {
                 for (provider in activeProviders.toList()) {
                     if (!autoRefill) break
                     val outcome = kotlinx.coroutines.withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
-                        adapters.searchProvider(provider, topic, limit = 15)
+                        adapters.searchProvider(provider, topic, limit = 15, filter = licenseFilter)
                     } ?: continue
                     val known = catalog.map { it.externalKey }.toSet() + rejectedKeys
                     val fresh = outcome.hits.filter {
@@ -422,7 +426,7 @@ fun NightTvApp() {
                 var added = 0
                 for (provider in activeProviders.toList()) {
                     val outcome = kotlinx.coroutines.withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
-                        adapters.searchProvider(provider, wish.topic, limit = 6)
+                        adapters.searchProvider(provider, wish.topic, limit = 6, filter = licenseFilter)
                     } ?: continue
                     val known = catalog.map { it.externalKey }.toSet() + rejectedKeys
                     val fresh = outcome.hits.filter {
@@ -480,7 +484,7 @@ fun NightTvApp() {
             selected.forEach { provider ->
                 launch {
                     val result = kotlinx.coroutines.withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
-                        adapters.searchProvider(provider, chosenQuery, limit = 15)
+                        adapters.searchProvider(provider, chosenQuery, limit = 15, filter = licenseFilter)
                     } ?: SourceFetchOutcome(provider, false, emptyList(), "Zeitüberschreitung – Quelle hat nicht rechtzeitig geantwortet.")
                     channel.send(result)
                 }
@@ -499,11 +503,7 @@ fun NightTvApp() {
                 // Treffer direkt als (gesperrte) Prüfkandidaten ablegen – kein manuelles „Zur Prüfung“ mehr.
                 val known = catalog.map { it.externalKey }.toSet() + rejectedKeys
                 val fresh = result.hits.filter { hit ->
-                    !hit.discoveryOnly && hit.directMediaUrl.isNotBlank() && hit.externalKey !in known && when (licenseFilter) {
-                        LicenseSignalFilter.ALL -> true
-                        LicenseSignalFilter.CLEAR_SIGNAL_ONLY -> hit.hasClearLicenseSignal
-                        LicenseSignalFilter.ALLOW_DERIVATIVES_ONLY -> !hit.noDerivatives
-                    }
+                    !hit.discoveryOnly && hit.directMediaUrl.isNotBlank() && hit.externalKey !in known
                 }.distinctBy { it.externalKey }
                 if (fresh.isNotEmpty()) {
                     persistCatalog(catalog + fresh.map { candidateFromHit(it.copy(searchTopic = chosenQuery)) })
@@ -864,7 +864,7 @@ fun NightTvApp() {
                                         statusMessage = "Alle aktiven Quellen ausgewählt."
                                     },
                                     licenseFilter = licenseFilter,
-                                    onSelectLicenseFilter = { licenseFilter = it },
+                                    onSelectLicenseFilter = { licenseFilter = it; licensePrefs.edit().putString("licenseFilter", it.name).apply() },
                                     onSearch = { runSearch(surprise = false) },
                                     onSurprise = { runSearch(surprise = true) },
                                     onCancelSearch = { cancelSearch() },
@@ -1114,6 +1114,16 @@ private fun SearchPanel(
                     )
                 }
             }
+            Text(
+                when (licenseFilter) {
+                    LicenseSignalFilter.ALLOWED -> "Public Domain, CC0, US-Behörden, CC BY und CC BY-SA. Ist beim Senden „Nur gemeinfreie Videos“ an, werden CC-BY-Videos dort übersprungen."
+                    LicenseSignalFilter.PUBLIC_DOMAIN_ONLY -> "Public Domain, CC0 und US-Behörden (NASA, FedFlix)."
+                    LicenseSignalFilter.ALLOW_DERIVATIVES_ONLY -> "Lizenz kann unklar sein – vor der Freigabe selbst prüfen."
+                    LicenseSignalFilter.ALL -> "Auch Videos ohne klare Lizenz – vor der Freigabe selbst prüfen."
+                },
+                fontSize = 11.sp,
+                color = NtMuted
+            )
         }
 
         val failedOutcomes = outcomes.filter { !it.ok }

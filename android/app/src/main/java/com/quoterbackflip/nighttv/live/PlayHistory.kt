@@ -23,7 +23,7 @@ object LicenseFilter {
 
     fun isPublicDomain(item: MediaItem): Boolean =
         item.provider in usGovernment ||
-            freeLicense.containsMatchIn("${item.licenseName} ${item.licenseId} ${item.licenseUrl}")
+            !item.licenseName.contains(com.quoterbackflip.nighttv.data.LicenseRules.UNPROVEN, true) && freeLicense.containsMatchIn("${item.licenseName} ${item.licenseId} ${item.licenseUrl}")
 
     /** Lesbare Lizenz für Log und Anzeige. */
     fun licenseLabel(item: MediaItem): String =

@@ -30,7 +30,7 @@ enum class ProviderId(
     val discoveryOnly: Boolean = false,
     val isCcRestreamFocused: Boolean = false
 ) {
-    COMMONS_CC("commons-cc", "Commons · CC BY / SA / CC0", "Commons CC", isCcRestreamFocused = true),
+    COMMONS_CC("commons-cc", "Commons · gemeinfrei + CC BY / SA", "Commons CC", isCcRestreamFocused = true),
     OPEN_SOURCE_MOVIES("opensource-movies", "Open Source Movies (IA · CC/PD)", "Open Source", isCcRestreamFocused = true),
     FEDFLIX("fedflix", "FedFlix / NARA (IA · PD)", "FedFlix", isCcRestreamFocused = true),
     PEERTUBE("peertube", "PeerTube · 8 CC-Instanzen", "PeerTube", isCcRestreamFocused = true),
@@ -60,9 +60,10 @@ enum class VideoTypeOption(val wireValue: String, val label: String) {
 }
 
 enum class LicenseSignalFilter(val label: String) {
-    ALL("Alle Treffer"),
-    CLEAR_SIGNAL_ONLY("Klare Lizenz (CC BY/CC0/PD)"),
-    ALLOW_DERIVATIVES_ONLY("Bearbeitung erlaubt (ohne ND)")
+    ALLOWED("Erlaubt (gemeinfrei + CC BY/SA)"),
+    PUBLIC_DOMAIN_ONLY("Nur gemeinfrei"),
+    ALLOW_DERIVATIVES_ONLY("Bearbeitung erlaubt (ohne ND)"),
+    ALL("Alle Treffer (selbst prüfen)")
 }
 
 enum class ReviewFilter(val label: String) {
