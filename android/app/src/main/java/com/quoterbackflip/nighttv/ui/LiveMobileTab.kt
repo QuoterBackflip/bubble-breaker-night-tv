@@ -305,6 +305,61 @@ fun LiveMobileTab(
                 }
                 Button(onClick = { saveSettings() }, enabled = !active, modifier = Modifier.fillMaxWidth()) { Text("Ziele speichern") }
 
+                NtCollapsible(key = "video_log", title = "Video-Log (Lizenzen)", icon = Icons.Default.ReceiptLong, summary = "Welches Video lief wann – für Copyright-Meldungen", initiallyOpen = false, accent = NtMuted) {
+                    var logRefresh by remember { mutableStateOf(0) }
+                    val entries = remember(logRefresh, status.currentId) { com.quoterbackflip.nighttv.live.PlayHistory.load(context, 2_000) }
+                    var timeQuery by remember { mutableStateOf("") }
+                    val found = remember(timeQuery, entries) {
+                        com.quoterbackflip.nighttv.live.PlayHistory.parseTime(timeQuery)?.let { com.quoterbackflip.nighttv.live.PlayHistory.findAt(entries, it) }
+                    }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = NtInk),
+                        border = BorderStroke(1.dp, NtStroke),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = timeQuery,
+                                onValueChange = { timeQuery = it.take(30) },
+                                label = { Text("Was lief um …? z. B. 21.12. 17:00 oder 16:00 UTC") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (timeQuery.isNotBlank()) {
+                                val hit = found
+                                if (hit == null) Text("Kein Eintrag zu dieser Zeit (Format: TT.MM. HH:MM)", fontSize = 12.sp, color = NtMuted)
+                                else Text(
+                                    "Ab ${com.quoterbackflip.nighttv.live.PlayHistory.berlin(hit.startedAtMs)}: ${hit.title}\n" +
+                                        "Quelle: ${hit.provider} · Lizenz: ${hit.license}" + (if (hit.publicDomain) " (gemeinfrei)" else "") + "\n${hit.pageUrl.ifBlank { hit.mediaUrl }}",
+                                    fontSize = 12.sp, color = NtAccent
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { logRefresh++ }) { Text("Aktualisieren") }
+                                OutlinedButton(onClick = {
+                                    val text = com.quoterbackflip.nighttv.live.PlayHistory.exportText(context)
+                                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(android.content.Intent.EXTRA_SUBJECT, "Bubble Breaker Video-Log")
+                                        putExtra(android.content.Intent.EXTRA_TEXT, text.ifBlank { "Noch keine Einträge" })
+                                    }
+                                    runCatching { context.startActivity(android.content.Intent.createChooser(send, "Video-Log teilen").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                                }) { Text("Teilen") }
+                            }
+                            Text("${entries.size} Einträge · neueste oben", fontSize = 11.sp, color = NtFaint)
+                            Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                                entries.takeLast(100).reversed().forEach { e ->
+                                    Text(
+                                        "${com.quoterbackflip.nighttv.live.PlayHistory.berlin(e.startedAtMs).substring(0, 16)}  ${e.title.take(50)}\n   ${e.provider} · ${e.license}" + if (e.publicDomain) " ✓" else "",
+                                        fontSize = 11.sp, fontFamily = FontFamily.Monospace,
+                                        color = if (e.publicDomain) NtMuted else Color(0xFFFFB86B)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 NtCollapsible(key = "live_log", title = "Sendeprotokoll", icon = Icons.Default.ReceiptLong, summary = status.log.lastOrNull()?.take(60) ?: "Noch keine Einträge", initiallyOpen = false, accent = NtMuted) {
                     // Nach einem Absturz oder Neustart der App: gespeichertes Protokoll der letzten Sendung zeigen.
                     if (!active && status.log.isEmpty()) {
@@ -378,6 +433,40 @@ fun LiveMobileTab(
                                 "Server-Adresse und Streamschlüssel stehen bei Twitch im Creator-Dashboard unter „Einstellungen → Stream“, bei Kick in den Stream-Einstellungen. " +
                                     "Schlüssel werden verschlüsselt auf diesem Gerät gespeichert (Android Keystore). Gesendet wird nur das Sendebild in 720p – kein Bildschirm, keine Prüfvorschau. " +
                                     "Bei Twitch und Kick gleichzeitig verdoppelt sich die Upload-Bandbreite.",
+                                fontSize = 11.sp,
+                                color = NtMuted
+                            )
+                        }
+                    }
+                }
+
+                NtCollapsible(key = "set_lizenz", title = "Lizenz-Filter", icon = Icons.Default.Tune, summary = if (settings.onlyPublicDomain) "Nur gemeinfrei" else "Alle freigegebenen", initiallyOpen = false, accent = NtAccent) {
+                    val counts = remember(settings.onlyPublicDomain) {
+                        runCatching {
+                            val list = com.quoterbackflip.nighttv.data.AppDataStore(context).loadCatalog().filter {
+                                it.workflowArea == com.quoterbackflip.nighttv.model.WorkflowArea.SEND_LIST &&
+                                    com.quoterbackflip.nighttv.data.RightsGate.canPlay(it)
+                            }
+                            list.size to list.count { com.quoterbackflip.nighttv.live.LicenseFilter.isPublicDomain(it) }
+                        }.getOrDefault(0 to 0)
+                    }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = NtSurfaceHi),
+                        border = BorderStroke(1.dp, NtStroke),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Nur gemeinfreie Videos senden", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                                Switch(checked = settings.onlyPublicDomain, enabled = !active, onCheckedChange = { checked ->
+                                    settings = settings.copy(onlyPublicDomain = checked); store.save(settings)
+                                })
+                            }
+                            Text("${counts.second} von ${counts.first} freigegebenen Videos sind gemeinfrei", fontSize = 13.sp, color = NtAccent)
+                            NtHelp(
+                                "Gemeinfrei heißt: Public Domain, CC0 oder Werke von US-Behörden (NASA, FedFlix). " +
+                                    "Videos mit CC BY / BY-SA oder ohne klare Lizenz werden nur übersprungen, nicht gelöscht – Schalter aus, und alles läuft wieder. " +
+                                    "Gilt ab dem nächsten Live-Start.",
                                 fontSize = 11.sp,
                                 color = NtMuted
                             )

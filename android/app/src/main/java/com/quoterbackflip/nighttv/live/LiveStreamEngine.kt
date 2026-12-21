@@ -124,6 +124,7 @@ object LiveStreamEngine {
     private var logFile: java.io.File? = null
     private var lastHealthLogAt = 0L
     private var shuffle = false
+    private var onlyPublicDomain = false
     private var lowerThirdEnabled = true
     private var bumperEnabled = true
     private var generation = 0
@@ -195,6 +196,10 @@ object LiveStreamEngine {
         val ready = settings.ready
         require(ready.isNotEmpty()) { "Kein Ziel ist eingerichtet. Aktiviere Twitch oder Kick und hinterlege Server-Adresse und Streamschlüssel." }
         destinations = ready
+        onlyPublicDomain = settings.onlyPublicDomain
+        require(loadApproved(context).isNotEmpty() || !onlyPublicDomain) {
+            "Mit „Nur gemeinfrei“ bleibt kein Video übrig. Schalter aus, oder gemeinfreie Videos (Prelinger, NASA, FedFlix, CC0) freigeben."
+        }
         require(loadApproved(context).isNotEmpty()) { "Die Sendeliste enthält keine Videos, die für ${ready.joinToString(" + ") { it.id.label }} freigegeben sind." }
 
         appContext = context.applicationContext
@@ -209,7 +214,7 @@ object LiveStreamEngine {
             phase = LivePhase.CONNECTING,
             destinations = ready.map { LiveDestinationStatus(it.id, "verbindet …") },
             startedAtMs = System.currentTimeMillis(),
-            log = listOf(stamp("Live startet: ${ready.joinToString(" + ") { it.id.label }}"))
+            log = listOf(stamp("Live startet: ${ready.joinToString(" + ") { it.id.label }}" + if (onlyPublicDomain) " · nur gemeinfrei" else ""))
         )
 
         logFile = java.io.File(context.applicationContext.filesDir, "live-log.txt")
@@ -346,7 +351,8 @@ object LiveStreamEngine {
         return AppDataStore(context).loadCatalog().filter {
             it.id !in removed &&
             it.workflowArea == WorkflowArea.SEND_LIST && RightsGate.canPlay(it) &&
-                com.quoterbackflip.nighttv.data.ApprovalRules.allowedOn(it, twitch, kick)
+                com.quoterbackflip.nighttv.data.ApprovalRules.allowedOn(it, twitch, kick) &&
+                (!onlyPublicDomain || LicenseFilter.isPublicDomain(it))
         }
     }
 
@@ -423,7 +429,7 @@ object LiveStreamEngine {
         lastTopic = topic
         noteShortsCandidate(chosen, topic, url)
         _status.value = _status.value.copy(currentTitle = chosen.title, currentId = chosen.id)
-        appendLog("Sende: ${chosen.title} [$topic ${playedInBlock.size}/${ProgramPlanner.BLOCK_SIZE}]")
+        appendLog("Sende: ${chosen.title} [$topic ${playedInBlock.size}/${ProgramPlanner.BLOCK_SIZE}] · Lizenz: ${LicenseFilter.licenseLabel(chosen)}")
 
         exo.setMediaItem(ExoMediaItem.fromUri(url))
         exo.prepare()
@@ -548,6 +554,7 @@ object LiveStreamEngine {
         clipTitle = item.title
         clipLowerThird = lowerThird
         clipItem = item
+        PlayHistory.record(context, item, destinations.joinToString("+") { it.id.label })
         reactionsForClip.clear()
         reactionText = null
         // Erster Kommentar frühestens 75 s nach Clipbeginn (Ton sammeln, Titel ist dann ausgeblendet).

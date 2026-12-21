@@ -25,7 +25,9 @@ data class LiveSettings(
     val videoKbps: Int = LivePolicy.DEFAULT_VIDEO_KBPS,
     val phoneAudio: Boolean = false,
     /** Bild füllen: Videos in anderem Format (z. B. 4:3) werden auf 16:9 zugeschnitten statt schwarzer Ränder. */
-    val fillScreen: Boolean = true
+    val fillScreen: Boolean = true,
+    /** Nur gemeinfreie Videos (Public Domain / CC0 / NASA / FedFlix) senden. Schalter, keine Löschung. */
+    val onlyPublicDomain: Boolean = false
 ) {
     fun destination(id: LiveDestinationId) = destinations.first { it.id == id }
     val ready: List<LiveDestinationSettings> get() = destinations.filter { it.isReady }
